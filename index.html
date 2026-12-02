@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GeoSim — процедурный симулятор ландшафта</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div id="app">
+
+    <!-- ЭКРАН 1: ГЛАВНОЕ МЕНЮ -->
+    <div id="screen-menu" class="screen active">
+      <div class="menu-card">
+        <h1 class="game-title">GeoSim</h1>
+        <p class="game-subtitle">Процедурный симулятор ландшафта, воды и биомов</p>
+        <div class="control-group">
+          <label for="seedInput">Seed</label>
+          <div class="seed-row">
+            <input id="seedInput" type="text" value="geosim" spellcheck="false" autocomplete="off">
+            <button id="randomSeedBtn" class="btn" title="Случайный seed">🎲</button>
+          </div>
+        </div>
+        <button id="createWorldBtn" class="btn btn-primary btn-large">Создать мир</button>
+      </div>
+    </div>
+
+    <!-- ЭКРАН 2: ЗАГРУЗКА -->
+    <div id="screen-loading" class="screen">
+      <div class="loading-card">
+        <canvas id="loaderCanvas" width="280" height="160"></canvas>
+        <p class="loading-text">Формирование ландшафта…</p>
+      </div>
+    </div>
+
+    <!-- ЭКРАН 3: ИГРОВОЙ МИР -->
+    <div id="screen-game" class="screen">
+      <canvas id="worldCanvas" width="720" height="720"></canvas>
+
+      <div id="gamePanel" class="panel">
+        <button id="backToMenuBtn" class="btn btn-back">← В меню</button>
+        <label class="checkbox-label">
+          <input id="gridToggle" type="checkbox" checked>
+          <span>Сетка/изолинии</span>
+        </label>
+      </div>
+
+      <!-- Виджет времени, Луны и скорости -->
+      <div id="timeWidget" class="panel time-widget">
+        <div class="time-top">
+          <span id="timeDayLabel">Год 1 · Месяц 1 · День 1</span>
+          <span class="time-right">
+            <span id="timeClock">08:00</span>
+            <span id="pauseLabel" class="pause-label hidden">ПАУЗА</span>
+          </span>
+        </div>
+        <div class="moon-row">
+          <canvas id="moonCanvas" width="56" height="56"></canvas>
+          <div class="moon-text">
+            <div class="moon-caption">Фаза Луны</div>
+            <div id="moonPhaseText" class="moon-name">Новолуние</div>
+            <div id="moonStatus" class="moon-status">Луна за горизонтом (07:00–19:00)</div>
+          </div>
+        </div>
+        <div class="time-controls">
+          <button id="pauseBtn" class="btn-time" title="Пауза / Продолжить">⏸</button>
+          <button id="speedBtn" class="btn-time" title="Скорость (колёсико — по шагам)">⏩ <span id="speedLabel">1x</span></button>
+        </div>
+      </div>
+
+      <!-- Инспектор клетки -->
+      <div id="inspector" class="panel inspector hidden">
+        <div class="inspector-row"><span class="label">Координаты</span><span id="inspXY">—</span></div>
+        <div class="inspector-row"><span class="label">Высота</span><span id="inspElev">—</span></div>
+        <div class="inspector-row"><span class="label">Биом</span><span id="inspBiome">—</span></div>
+        <div class="inspector-row"><span class="label">Температура</span><span id="inspTemp">—</span></div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- Без ES-модулей: обычные теги в порядке зависимостей -->
+  <script src="js/rng.js"></script>
+  <script src="js/world.js"></script>
+  <script src="js/simulation.js"></script>
+  <script src="js/time.js"></script>
+  <script src="js/renderer.js"></script>
+  <script src="js/loader.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>

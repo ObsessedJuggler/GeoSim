@@ -1,0 +1,549 @@
+/**
+ * js/renderer.js
+ * Рендер карты (один раз в mapCanvas) + динамические слои погоды в blit():
+ *   тени облаков (смещены на ЮВ) → облака → капли дождя → суточный фильтр.
+ * Порядок важен: фильтр накладывается последним, чтобы тучи темнели вместе с миром.
+ *
+ * Дождевые тучи — плотные и свинцово-тёмные; обычные — светлые и воздушные.
+ */
+
+window.GeoSim = window.GeoSim || {};
+
+(function (GeoSim) {
+  'use strict';
+
+  const CELL = 8;
+  const TEX_SIZE = 128;
+  const TAU = Math.PI * 2;
+
+  let canvas    = null;
+  let ctx       = null;
+  let mapCanvas = null;
+  let mapCtx    = null;
+  let textures  = null;
+  let currentWorld = null;
+  let showGrid  = true;
+  let currentTint = null;
+
+  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+
+  // ---------- Процедурные текстуры ----------
+
+  function makeTexture(drawFn) {
+    const c = document.createElement('canvas');
+    c.width = TEX_SIZE;
+    c.height = TEX_SIZE;
+    drawFn(c.getContext('2d'), TEX_SIZE);
+    return c;
+  }
+
+  function drawOceanTexture(c, S) {
+    const grad = c.createLinearGradient(0, 0, 0, S);
+    grad.addColorStop(0, '#1c4878');
+    grad.addColorStop(1, '#2a6ba0');
+    c.fillStyle = grad;
+    c.fillRect(0, 0, S, S);
+    for (let i = 0; i < 28; i++) {
+      const y = Math.random() * S, x = Math.random() * S;
+      const len = 12 + Math.random() * 46;
+      c.strokeStyle = `rgba(180, 220, 255, ${0.06 + Math.random() * 0.12})`;
+      c.lineWidth = 1;
+      c.beginPath();
+      for (let k = 0; k <= len; k += 3) {
+        const wy = y + Math.sin(k * 0.35) * 2;
+        if (k === 0) c.moveTo(x + k, wy); else c.lineTo(x + k, wy);
+      }
+      c.stroke();
+    }
+    for (let i = 0; i < 240; i++) {
+      c.fillStyle = `rgba(200, 235, 255, ${Math.random() * 0.15})`;
+      c.fillRect(Math.random() * S, Math.random() * S, 1, 1);
+    }
+  }
+
+  function drawShallowTexture(c, S) {
+    const grad = c.createLinearGradient(0, 0, S, S);
+    grad.addColorStop(0, '#6fb9b5');
+    grad.addColorStop(1, '#4a9ca0');
+    c.fillStyle = grad;
+    c.fillRect(0, 0, S, S);
+    for (let i = 0; i < 40; i++) {
+      const x = Math.random() * S, y = Math.random() * S;
+      const len = 8 + Math.random() * 22;
+      c.strokeStyle = `rgba(220, 245, 245, ${0.10 + Math.random() * 0.15})`;
+      c.lineWidth = 1;
+      c.beginPath();
+      for (let k = 0; k <= len; k += 3) {
+        const wy = y + Math.sin(k * 0.40) * 1.5;
+        if (k === 0) c.moveTo(x + k, wy); else c.lineTo(x + k, wy);
+      }
+      c.stroke();
+    }
+    for (let i = 0; i < 120; i++) {
+      c.fillStyle = `rgba(230, 220, 180, ${Math.random() * 0.12})`;
+      c.fillRect(Math.random() * S, Math.random() * S, 1, 1);
+    }
+  }
+
+  function drawBeachTexture(c, S) {
+    c.fillStyle = '#cdb878';
+    c.fillRect(0, 0, S, S);
+    for (let i = 0; i < 1600; i++) {
+      const dark = Math.random() < 0.5;
+      c.fillStyle = dark
+        ? `rgba(150, 128, 82, ${0.3 + Math.random() * 0.4})`
+        : `rgba(240, 226, 178, ${0.3 + Math.random() * 0.4})`;
+      c.fillRect(Math.random() * S, Math.random() * S, 1, 1);
+    }
+  }
+
+  function drawGrassTexture(c, S) {
+    c.fillStyle = '#5c8e48';
+    c.fillRect(0, 0, S, S);
+    for (let i = 0; i < 600; i++) {
+      const x = Math.random() * S, y = Math.random() * S;
+      const h = 2 + Math.random() * 4;
+      const dark = Math.random() < 0.5;
+      c.strokeStyle = dark
+        ? `rgba(40, 80, 36, ${0.35 + Math.random() * 0.3})`
+        : `rgba(150, 210, 110, ${0.30 + Math.random() * 0.3})`;
+      c.lineWidth = 1;
+      c.beginPath();
+      c.moveTo(x, y);
+      c.lineTo(x + (Math.random() - 0.5) * 2, y - h);
+      c.stroke();
+    }
+  }
+
+  function drawForestTexture(c, S) {
+    c.fillStyle = '#2e4028';
+    c.fillRect(0, 0, S, S);
+    for (let i = 0; i < 70; i++) {
+      const x = Math.random() * S, y = Math.random() * S;
+      const r = 3 + Math.random() * 5;
+      const dark = Math.random() < 0.5;
+      c.fillStyle = dark
+        ? `rgba(20, 30, 20, ${0.5 + Math.random() * 0.3})`
+        : `rgba(70, 110, 60, ${0.4 + Math.random() * 0.3})`;
+      c.beginPath();
+      c.arc(x, y, r, 0, TAU);
+      c.fill();
+      c.fillStyle = `rgba(120, 170, 90, ${0.2 + Math.random() * 0.2})`;
+      c.beginPath();
+      c.arc(x - r * 0.2, y - r * 0.3, r * 0.5, 0, TAU);
+      c.fill();
+    }
+  }
+
+  function drawRockTexture(c, S) {
+    c.fillStyle = '#7a7570';
+    c.fillRect(0, 0, S, S);
+    for (let i = 0; i < 70; i++) {
+      c.strokeStyle = `rgba(40, 36, 32, ${0.35 + Math.random() * 0.4})`;
+      c.lineWidth = 0.7 + Math.random() * 0.8;
+      c.beginPath();
+      let x = Math.random() * S, y = Math.random() * S;
+      c.moveTo(x, y);
+      const steps = 3 + Math.floor(Math.random() * 4);
+      for (let k = 0; k < steps; k++) {
+        x += (Math.random() - 0.5) * 10;
+        y += (Math.random() - 0.5) * 10;
+        c.lineTo(x, y);
+      }
+      c.stroke();
+    }
+    for (let i = 0; i < 40; i++) {
+      c.fillStyle = `rgba(180, 175, 168, ${0.1 + Math.random() * 0.15})`;
+      c.fillRect(Math.random() * S, Math.random() * S, 3 + Math.random() * 8, 2 + Math.random() * 5);
+    }
+  }
+
+  function buildTextures() {
+    return {
+      ocean:   makeTexture(drawOceanTexture),
+      shallow: makeTexture(drawShallowTexture),
+      beach:   makeTexture(drawBeachTexture),
+      grass:   makeTexture(drawGrassTexture),
+      forest:  makeTexture(drawForestTexture),
+      rock:    makeTexture(drawRockTexture)
+    };
+  }
+
+  // ---------- Статичный рендер карты ----------
+
+  function renderMap(world) {
+    const W = world.width, H = world.height;
+    const pxW = W * CELL, pxH = H * CELL;
+
+    if (!mapCanvas) {
+      mapCanvas = document.createElement('canvas');
+      mapCtx = mapCanvas.getContext('2d');
+    }
+    if (mapCanvas.width !== pxW || mapCanvas.height !== pxH) {
+      mapCanvas.width = pxW;
+      mapCanvas.height = pxH;
+    }
+
+    const ctx = mapCtx;
+    ctx.clearRect(0, 0, pxW, pxH);
+
+    const texArr = [
+      textures.ocean, textures.shallow, textures.beach,
+      textures.grass, textures.forest, textures.rock
+    ];
+    const TS = TEX_SIZE;
+
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x;
+        const tex = texArr[world.biome[i]];
+        const sx = (x * CELL) % TS;
+        const sy = (y * CELL) % TS;
+        ctx.drawImage(tex, sx, sy, CELL, CELL, x * CELL, y * CELL, CELL, CELL);
+      }
+    }
+
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const l = world.elevation[y * W + Math.max(0, x - 1)];
+        const r = world.elevation[y * W + Math.min(W - 1, x + 1)];
+        const t = world.elevation[Math.max(0, y - 1) * W + x];
+        const b = world.elevation[Math.min(H - 1, y + 1) * W + x];
+        let shade = 1 + ((r - l) + (b - t)) * 4.5;
+        shade = clamp(shade, 0.6, 1.5);
+        if (shade < 1) {
+          ctx.fillStyle = `rgba(0, 0, 0, ${(1 - shade) * 0.55})`;
+          ctx.fillRect(x * CELL, y * CELL, CELL, CELL);
+        } else if (shade > 1) {
+          ctx.fillStyle = `rgba(255, 245, 225, ${(shade - 1) * 0.45})`;
+          ctx.fillRect(x * CELL, y * CELL, CELL, CELL);
+        }
+      }
+    }
+
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x;
+        const biome = world.biome[i];
+        const elev = world.elevation[i];
+
+        if (biome === 0) {
+          const depth = clamp(1 - elev / 0.22, 0, 1);
+          if (depth > 0.5) {
+            const a = (depth - 0.5) * 1.1;
+            ctx.fillStyle = `rgba(2, 15, 45, ${a})`;
+          } else {
+            const a = (0.5 - depth) * 0.7;
+            ctx.fillStyle = `rgba(140, 220, 235, ${a})`;
+          }
+          ctx.fillRect(x * CELL, y * CELL, CELL, CELL);
+        } else if (biome === 1) {
+          const t = clamp((elev - 0.22) / 0.08, 0, 1);
+          ctx.fillStyle = `rgba(180, 240, 235, ${t * 0.15})`;
+          ctx.fillRect(x * CELL, y * CELL, CELL, CELL);
+        } else if (biome === 5) {
+          const h = clamp((elev - 0.72) / 0.28, 0, 1);
+          const a = 0.10 + 0.25 * h;
+          ctx.fillStyle = `rgba(30, 25, 20, ${a})`;
+          ctx.fillRect(x * CELL, y * CELL, CELL, CELL);
+        }
+      }
+    }
+
+    if (showGrid) {
+      drawContours(ctx, world);
+      drawGrid(ctx, world);
+    }
+  }
+
+  function drawContours(ctx, world) {
+    const W = world.width, H = world.height;
+    const step = 0.05;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.10)';
+    ctx.lineWidth = 1;
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const e  = world.elevation[y * W + x];
+        const ex = world.elevation[y * W + Math.min(W - 1, x + 1)];
+        const ey = world.elevation[Math.min(H - 1, y + 1) * W + x];
+        if (Math.floor(e / step) !== Math.floor(ex / step)) {
+          ctx.beginPath();
+          ctx.moveTo((x + 1) * CELL + 0.5, y * CELL);
+          ctx.lineTo((x + 1) * CELL + 0.5, (y + 1) * CELL);
+          ctx.stroke();
+        }
+        if (Math.floor(e / step) !== Math.floor(ey / step)) {
+          ctx.beginPath();
+          ctx.moveTo(x * CELL, (y + 1) * CELL + 0.5);
+          ctx.lineTo((x + 1) * CELL, (y + 1) * CELL + 0.5);
+          ctx.stroke();
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawGrid(ctx, world) {
+    const W = world.width, H = world.height;
+    const pxW = W * CELL, pxH = H * CELL;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.04)';
+    ctx.lineWidth = 1;
+    for (let x = 0; x <= W; x++) {
+      ctx.beginPath();
+      ctx.moveTo(x * CELL + 0.5, 0);
+      ctx.lineTo(x * CELL + 0.5, pxH);
+      ctx.stroke();
+    }
+    for (let y = 0; y <= H; y++) {
+      ctx.beginPath();
+      ctx.moveTo(0, y * CELL + 0.5);
+      ctx.lineTo(pxW, y * CELL + 0.5);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+    for (let x = 0; x <= W; x += 10) {
+      ctx.beginPath();
+      ctx.moveTo(x * CELL + 0.5, 0);
+      ctx.lineTo(x * CELL + 0.5, pxH);
+      ctx.stroke();
+    }
+    for (let y = 0; y <= H; y += 10) {
+      ctx.beginPath();
+      ctx.moveTo(0, y * CELL + 0.5);
+      ctx.lineTo(pxW, y * CELL + 0.5);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // ---------- Динамические слои погоды ----------
+
+  function getWeatherData() {
+    if (!currentWorld || !GeoSim.Simulation) return null;
+    const clouds = GeoSim.Simulation.getClouds ? GeoSim.Simulation.getClouds() : null;
+    const drops  = GeoSim.Simulation.getRaindrops ? GeoSim.Simulation.getRaindrops() : null;
+    if (!clouds) return null;
+    const scale = canvas.width / currentWorld.width;
+    return { scale: scale, clouds: clouds, raindrops: drops || [] };
+  }
+
+  function drawCloudShadows(g, scale) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(15, 20, 30, 0.22)';
+    for (let i = 0; i < g.clouds.length; i++) {
+      const c = g.clouds[i];
+      const cx = c.x * scale + c.radius * scale * 0.65;
+      const cy = c.y * scale + c.radius * scale * 0.75;
+      const r  = c.radius * scale * 0.9;
+      const alpha = c.alpha * 0.22;
+      if (alpha < 0.02) continue;
+      ctx.globalAlpha = alpha;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, r, r * 0.8, 0, 0, TAU);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Объёмные облака из перекрывающихся пушистых кругов.
+   *   — дождевые: плотные свинцово-графитовые ~rgb(30, 34, 42), alpha ~0.9;
+   *   — обычные: светлые и воздушные, alpha ~0.5, с ярким бликом.
+   */
+  function drawClouds(g, scale) {
+    for (let i = 0; i < g.clouds.length; i++) {
+      const c = g.clouds[i];
+      const m = c.maxMoisture > 0 ? (c.moisture / c.maxMoisture) : 0;
+
+      const cx = c.x * scale;
+      const cy = c.y * scale;
+      const R  = c.radius * scale;
+
+      let r0, g0, b0, baseAlpha, hlColor, hlAlpha;
+
+      if (c.raining) {
+        // Грозовое: плотное, свинцово-тёмное
+        r0 = 30; g0 = 34; b0 = 42;
+        baseAlpha = clamp(c.alpha * 0.90, 0, 0.96);
+        hlColor   = 'rgb(70, 78, 90)';
+        hlAlpha   = baseAlpha * 0.20;
+      } else {
+        // Лёгкое: светлое, воздушное; пустеющее — чуть темнее/плотнее
+        const empty = 1 - m; // 0 при полном, 1 при пустом
+        r0 = Math.round(215 - empty * 35); // 215..180
+        g0 = Math.round(220 - empty * 35); // 220..185
+        b0 = Math.round(230 - empty * 35); // 230..195
+        baseAlpha = clamp(c.alpha * (0.48 + 0.12 * m), 0, 0.75);
+        hlColor   = 'rgb(250, 252, 255)';
+        hlAlpha   = baseAlpha * 0.40;
+      }
+
+      ctx.save();
+      ctx.globalAlpha = baseAlpha;
+      ctx.fillStyle = 'rgb(' + r0 + ',' + g0 + ',' + b0 + ')';
+
+      // Пять перекрывающихся кругов — один путь, один fill()
+      ctx.beginPath();
+      ctx.arc(cx,            cy,            R * 0.90, 0, TAU);
+      ctx.arc(cx - R * 0.70, cy + R * 0.15, R * 0.70, 0, TAU);
+      ctx.arc(cx + R * 0.70, cy + R * 0.15, R * 0.70, 0, TAU);
+      ctx.arc(cx - R * 0.35, cy - R * 0.55, R * 0.65, 0, TAU);
+      ctx.arc(cx + R * 0.35, cy - R * 0.55, R * 0.65, 0, TAU);
+      ctx.fill();
+
+      // Блик сверху (для лёгких — яркий, для грозовых — еле заметный)
+      if (hlAlpha > 0.03) {
+        ctx.globalAlpha = hlAlpha;
+        ctx.fillStyle = hlColor;
+        ctx.beginPath();
+        ctx.arc(cx - R * 0.35, cy - R * 0.55, R * 0.45, 0, TAU);
+        ctx.arc(cx + R * 0.30, cy - R * 0.60, R * 0.35, 0, TAU);
+        ctx.fill();
+      }
+
+      ctx.restore();
+    }
+  }
+
+  function drawRaindrops(g, scale) {
+    if (!g.raindrops.length) return;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(140, 170, 210, 0.55)';
+    ctx.lineWidth = 1;
+    for (let i = 0; i < g.raindrops.length; i++) {
+      const d = g.raindrops[i];
+      const px = d.x * scale;
+      const py = d.y * scale;
+      const v  = Math.sqrt(d.vx * d.vx + d.vy * d.vy) || 1;
+      const len = d.len * scale;
+      const tx = px - (d.vx / v) * len;
+      const ty = py - (d.vy / v) * len;
+      ctx.globalAlpha = d.alpha;
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(tx, ty);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // ---------- Луна ----------
+
+  function drawMoon(canvasEl, phase) {
+    if (!canvasEl) return;
+    const mctx = canvasEl.getContext('2d');
+    const w = canvasEl.width, h = canvasEl.height;
+    const cx = w / 2, cy = h / 2;
+    const R = Math.min(w, h) * 0.42;
+
+    mctx.clearRect(0, 0, w, h);
+    mctx.fillStyle = '#000';
+    mctx.fillRect(0, 0, w, h);
+
+    mctx.fillStyle = '#050505';
+    mctx.beginPath();
+    mctx.arc(cx, cy, R, 0, TAU);
+    mctx.fill();
+
+    const angle = phase * TAU;
+    const cosA = Math.cos(angle);
+    const sinA = Math.sin(angle);
+    const illumination = (1 - cosA) / 2;
+
+    if (illumination > 0.005) {
+      mctx.fillStyle = '#f0d860';
+      mctx.beginPath();
+      const HPI = Math.PI / 2;
+
+      if (sinA >= 0) {
+        if (cosA >= 0) {
+          mctx.arc(cx, cy, R, -HPI, HPI, false);
+          mctx.ellipse(cx, cy, R * cosA, R, 0, HPI, -HPI, true);
+        } else {
+          mctx.arc(cx, cy, R, -HPI, HPI, false);
+          mctx.ellipse(cx, cy, -R * cosA, R, 0, HPI, 3 * HPI, false);
+        }
+      } else {
+        if (cosA >= 0) {
+          mctx.arc(cx, cy, R, -HPI, HPI, true);
+          mctx.ellipse(cx, cy, R * cosA, R, 0, HPI, 3 * HPI, false);
+        } else {
+          mctx.arc(cx, cy, R, -HPI, HPI, true);
+          mctx.ellipse(cx, cy, -R * cosA, R, 0, HPI, -HPI, true);
+        }
+      }
+      mctx.closePath();
+      mctx.fill();
+    }
+
+    mctx.strokeStyle = 'rgba(240, 216, 96, 0.28)';
+    mctx.lineWidth = 0.8;
+    mctx.beginPath();
+    mctx.arc(cx, cy, R, 0, TAU);
+    mctx.stroke();
+  }
+
+  // ---------- Публичный API ----------
+
+  function init(canvasEl) {
+    canvas = canvasEl;
+    ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    textures = buildTextures();
+  }
+
+  function setWorld(world) {
+    if (!textures) textures = buildTextures();
+    currentWorld = world;
+    renderMap(world);
+    blit();
+  }
+
+  function setTimeTint(tint) {
+    currentTint = tint;
+  }
+
+  /**
+   * Карта → тени облаков → облака → дождь → суточный фильтр (сверху всего).
+   */
+  function blit() {
+    if (!mapCanvas || !ctx || !canvas) return;
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(mapCanvas, 0, 0, canvas.width, canvas.height);
+
+    const weather = getWeatherData();
+    if (weather) {
+      drawCloudShadows(weather, weather.scale);
+      drawClouds(weather, weather.scale);
+      drawRaindrops(weather, weather.scale);
+    }
+
+    if (currentTint && currentTint.a > 0.005) {
+      ctx.fillStyle = `rgba(${currentTint.r}, ${currentTint.g}, ${currentTint.b}, ${currentTint.a})`;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+  }
+
+  function setGridVisible(v) {
+    showGrid = !!v;
+    if (currentWorld) {
+      renderMap(currentWorld);
+      blit();
+    }
+  }
+
+  GeoSim.Renderer = {
+    CELL,
+    init,
+    setWorld,
+    blit,
+    setTimeTint,
+    setGridVisible,
+    drawMoon,
+    getMapCanvas: () => mapCanvas
+  };
+})(window.GeoSim);
