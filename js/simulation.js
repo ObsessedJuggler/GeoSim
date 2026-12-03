@@ -91,14 +91,16 @@ window.GeoSim = window.GeoSim || {};
     const diurnalPhase = 0.5 + 0.5 * diurnalCos;   // 1 в 15:00, 0 в 03:00
     let temp = 20 + 6 * diurnalCos;
 
-    // 2. Высота
-    const elevM = world.getElevationMeters(x, y);
+    // 2. Высота. Для озера — поверхность воды, не сухое дно.
+    const isLake = world.isLakeBasin(x, y);
+    let elevM = world.getElevationMeters(x, y);
+    if (isLake) elevM = world.lakeLevelMeters;
     temp -= elevM * 0.008;
 
-    // 3. Биом
+    // 3. Биом. Клетки озера считаются водой по теплоёмкости.
     const biome = world.getBiome(x, y);
-    if (biome === 0 || biome === 1) {
-      // Океан / Мелководье: теплоёмкость сглаживает колебания
+    if (biome === 0 || biome === 1 || isLake) {
+      // Океан / Мелководье / горное озеро: теплоёмкость сглаживает колебания
       temp += 3.5 - 7 * diurnalPhase;
     } else if (biome === 2) {
       // Пляж: быстро греется днём, быстро остывает ночью
@@ -108,8 +110,8 @@ window.GeoSim = window.GeoSim || {};
       temp += 1.0 - 3 * diurnalPhase;
     }
 
-    // 4. Теневой северо-восточный склон (солнце с ЮЗ)
-    if (biome >= 2 && biome <= 5) {
+    // 4. Теневой северо-восточный склон (солнце с ЮЗ); вода не затеняется склоном
+    if (!isLake && biome >= 2 && biome <= 5) {
       if (isShadowSlope(x, y)) temp -= 1.5 * diurnalPhase;
     }
 

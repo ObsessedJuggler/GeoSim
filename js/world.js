@@ -12,17 +12,17 @@
  *     peakElevation : number          // = peak.elevation (для getElevationMeters)
  *     lakeCenter : { x, y }           // центр чаши на склоне
  *     lakeRadius : number             // радиус чаши (~4.8)
- *     lakeLevel : number              // будущий уровень воды в raw-высоте
+ *     lakeLevel : number              // уровень воды озера в raw-высоте
  *     lakeLevelMeters : number        // тот же уровень в метрах
- *     lakeBasin : Uint8Array          // 1 — клетка будущего озера
- *     lakeDepth : Float32Array        // глубина будущего озера в raw
+ *     lakeBasin : Uint8Array          // 1 — клетка озера (вода рисуется отдельным слоем)
+ *     lakeDepth : Float32Array        // глубина озера в raw
  *     lakeSpillPoint : { x, y, elevation } // самая низкая точка кромки
  *     lakePlacement : 'slope' | 'summit'   // где построена чаша
  *     seaLevel  : number               // 0.30
  *     getElevation(x,y)         — rawElevation 0..1
  *     getElevationMeters(x,y)   — метры над уровнем моря (0 для воды)
- *     isLakeBasin(x,y)          — клетка входит в будущее озеро
- *     getLakeDepthMeters(x,y)   — глубина будущего озера в метрах
+ *     isLakeBasin(x,y)          — клетка входит в озеро
+ *     getLakeDepthMeters(x,y)   — глубина озера в метрах
  *     getBiome(x,y), getBiomeLabel(x,y) }
  */
 
@@ -211,7 +211,7 @@ window.GeoSim = window.GeoSim || {};
        * Высота над уровнем моря в метрах.
        * Вода (elev ≤ 0.30) — строго 0 м.
        * Суша: линейно от 1 м на кромке пляжа до 1200 м на actualPeak.
-       * Для клеток будущего озера возвращается высота сухого дна.
+       * Для клеток озера возвращается высота сухого дна; поверхность воды — `lakeLevelMeters`.
        */
       getElevationMeters: function (x, y) {
         if (x < 0 || y < 0 || x >= width || y >= height) return 0;
@@ -223,7 +223,7 @@ window.GeoSim = window.GeoSim || {};
         return lake.lakeBasin[y * width + x] === 1;
       },
 
-      /** Глубина будущего озера в метрах; на суше — 0. */
+      /** Глубина озера в метрах; на суше — 0. */
       getLakeDepthMeters: function (x, y) {
         if (x < 0 || y < 0 || x >= width || y >= height) return 0;
         const i = y * width + x;

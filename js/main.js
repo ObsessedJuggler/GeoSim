@@ -76,8 +76,9 @@ window.GeoSim = window.GeoSim || {};
     const dispX = gx - cxOff;
     const dispY = cyOff - gy;
 
-    const elevM = world.getElevationMeters(gx, gy);
     const inLake = world.isLakeBasin(gx, gy);
+    // Для клетки озера «высота» — уровень водной поверхности, не сухое дно.
+    const elevM = inLake ? world.lakeLevelMeters : world.getElevationMeters(gx, gy);
     const depthM = inLake ? world.getLakeDepthMeters(gx, gy) : 0;
     const temp  = GeoSim.Simulation && GeoSim.Simulation.getTemperature
                 ? GeoSim.Simulation.getTemperature(gx, gy)
