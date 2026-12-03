@@ -48,9 +48,12 @@ window.GeoSim = window.GeoSim || {};
   //   дождь (из модели облаков над чашей) наполняет, испарение уменьшает;
   //   пауза останавливает; шаг — тот же effDt (1x–256x, maxStep);
   //   уровень зажат [мин. дно чаши, точка перелива]; объём [0, ёмкость].
-  const LAKE_EVAP_RATE   = 0.0012;  // испарение: объём / мокрая клетка / сек (effDt)
-  const LAKE_RAIN_SCALE  = 4;       // вклад дождя: доля выпавшей влаги → объём воды
-  const LAKE_LEVEL_EPS   = 1e-6;    // запас: текущий уровень строго ниже точки перелива
+  // Баланс живого озера (effDt — тот же шаг, что и у облаков: пауза/1x–256x/maxStep).
+  // Испарение: без дождя полное озеро (~20 клеток, объём ~1.0) мелеет за ~16 игровых часов.
+  // Дождь: несколько проходов туч над чашей заметно пополняют, но не мгновенно до перелива.
+  const LAKE_EVAP_RATE   = 0.000025; // испарение: объём / мокрая клетка / сек (effDt)
+  const LAKE_RAIN_SCALE  = 0.8;      // вклад дождя: доля выпавшей влаги → объём воды
+  const LAKE_LEVEL_EPS   = 1e-6;     // запас: текущий уровень строго ниже точки перелива
 
   // ---------- Состояние ----------
 
@@ -116,10 +119,19 @@ window.GeoSim = window.GeoSim || {};
     let temp = 20 + 6 * diurnalCos;
 
     // 2. Высота. Для озера — ТЕКУЩАЯ поверхность воды, не сухое дно.
-    //    Считается озером только сейчас мокрая клетка (берег меняется во времени).
-    const isLake = isCurrentWaterCell(x, y);
+    //    Статичная чаша и текущая вода разделены: мокрая клетка = озеро.
+    //    Сухая клетка чаши не считается водой, но её высота для температуры
+    //    не опускается ниже уровня воды (текущего/статического), иначе высохшее
+    //    вырезанное дно создаёт тёплый карман и мешает облакам давать дождь над чашей.
+    const inBasin = world.isLakeBasin(x, y);
+    const isLake = inBasin && isCurrentWaterCell(x, y);
     let elevM = world.getElevationMeters(x, y);
-    if (isLake) elevM = getLakeWaterLevelMeters();
+    if (isLake) {
+      elevM = getLakeWaterLevelMeters();
+    } else if (inBasin) {
+      const staticLakeM = (typeof world.lakeLevelMeters === 'number') ? world.lakeLevelMeters : 0;
+      elevM = Math.max(elevM, getLakeWaterLevelMeters(), staticLakeM);
+    }
     temp -= elevM * 0.008;
 
     // 3. Биом. Клетки озера считаются водой по теплоёмкости.
