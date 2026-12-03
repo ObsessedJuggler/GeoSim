@@ -2,7 +2,8 @@
  * js/renderer.js
  * Рендер карты (один раз в mapCanvas) + динамические слои погоды в blit():
  *   тени облаков (смещены на СВ) → облака → капли дождя → суточный фильтр
- *   → обозначения сторон света N/S/W/E (при включённой сетке).
+ *   → обозначения сторон света N/S/W/E (при включённой сетке)
+ *   → флажок высшей точки (при включённой опции).
  * Порядок важен: фильтр накладывается последним, чтобы тучи темнели вместе с миром.
  *
  * Дождевые тучи — плотные и свинцово-тёмные; обычные — светлые и воздушные.
@@ -24,6 +25,7 @@ window.GeoSim = window.GeoSim || {};
   let textures  = null;
   let currentWorld = null;
   let showGrid  = true;
+  let showPeak  = false;
   let currentTint = null;
 
   function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
@@ -366,6 +368,94 @@ window.GeoSim = window.GeoSim || {};
     ctx.restore();
   }
 
+  /**
+   * Флажок на самой высокой точке рельефа (по world.peak).
+   * Красная ткань на деревянном древке и подпись с высотой в метрах.
+   * Рисуется поверх погоды и суточного затемнения, чтобы метка всегда читалась.
+   */
+  function drawPeakFlag() {
+    if (!ctx || !canvas || !currentWorld || !currentWorld.peak) return;
+    const peak = currentWorld.peak;
+    const scale = canvas.width / currentWorld.width;
+
+    const poleH = Math.max(18, Math.round(scale * 3.0));
+    const poleW = Math.max(2, Math.round(scale * 0.30));
+    const flagW = Math.round(poleH * 0.85);
+    const flagH = Math.round(poleH * 0.48);
+    const flagGap = Math.max(1, Math.round(poleH * 0.08));
+    const font = Math.max(10, Math.round(scale * 1.6));
+
+    const x = Math.round((peak.x + 0.5) * scale);
+    const y = Math.round((peak.y + 0.5) * scale);
+    const topY = y - poleH;
+
+    // Если у правого края карты — разворачиваем флажок влево.
+    const dir = (x + poleW / 2 + flagW + font * 4 > canvas.width - 4) ? -1 : 1;
+    const poleRight = x + dir * poleW / 2;
+    const tipX = poleRight + dir * flagW;
+    const ctrlX = poleRight + dir * flagW * 0.62;
+
+    const fabricTop = topY + flagGap;
+    const fabricBottom = fabricTop + flagH;
+
+    ctx.save();
+
+    // Тень под древком на земле.
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+    ctx.beginPath();
+    ctx.ellipse(x, y + 1, poleW * 1.4, poleW * 0.8, 0, 0, TAU);
+    ctx.fill();
+
+    // Деревянное древко.
+    const poleGrad = ctx.createLinearGradient(x - poleW / 2, 0, x + poleW / 2, 0);
+    poleGrad.addColorStop(0, '#b07a42');
+    poleGrad.addColorStop(0.55, '#7d5027');
+    poleGrad.addColorStop(1, '#543216');
+    ctx.fillStyle = poleGrad;
+    ctx.strokeStyle = 'rgba(42, 24, 10, 0.9)';
+    ctx.lineWidth = Math.max(1, Math.round(scale * 0.10));
+    ctx.beginPath();
+    ctx.rect(x - poleW / 2, topY, poleW, poleH);
+    ctx.fill();
+    ctx.stroke();
+
+    // Красная ткань с лёгкой волной по правому краю.
+    const fabricGrad = ctx.createLinearGradient(poleRight, 0, tipX, 0);
+    fabricGrad.addColorStop(0, '#dc4b3c');
+    fabricGrad.addColorStop(0.55, '#c03227');
+    fabricGrad.addColorStop(1, '#8f241c');
+    ctx.fillStyle = fabricGrad;
+    ctx.strokeStyle = 'rgba(62, 12, 8, 0.9)';
+    ctx.lineWidth = Math.max(1, Math.round(scale * 0.10));
+    ctx.beginPath();
+    ctx.moveTo(poleRight, fabricTop);
+    ctx.lineTo(tipX, fabricTop + flagH * 0.06);
+    ctx.quadraticCurveTo(ctrlX, fabricTop + flagH * 0.5,
+                         tipX, fabricBottom - flagH * 0.06);
+    ctx.lineTo(poleRight, fabricBottom);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Подпись с высотой: рядом с флажком, с тёмным контуром.
+    const labelX = tipX + dir * Math.max(4, Math.round(scale * 0.6));
+    const labelY = fabricTop + flagH / 2;
+    ctx.font = '600 ' + font + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Ubuntu, sans-serif';
+    ctx.textAlign = dir > 0 ? 'left' : 'right';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = Math.max(2, Math.round(font * 0.22));
+    ctx.strokeStyle = 'rgba(20, 14, 10, 0.82)';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.6)';
+    ctx.shadowBlur = Math.max(2, Math.round(scale * 0.7));
+    const label = currentWorld.getElevationMeters(peak.x, peak.y) + ' м';
+    ctx.strokeText(label, labelX, labelY);
+    ctx.fillStyle = '#f3e3c3';
+    ctx.fillText(label, labelX, labelY);
+
+    ctx.restore();
+  }
+
   // ---------- Динамические слои погоды ----------
 
   function getWeatherData() {
@@ -576,6 +666,7 @@ window.GeoSim = window.GeoSim || {};
     }
 
     if (showGrid) drawCardinals();
+    if (showPeak) drawPeakFlag();
   }
 
   function setGridVisible(v) {
@@ -586,6 +677,11 @@ window.GeoSim = window.GeoSim || {};
     }
   }
 
+  function setPeakVisible(v) {
+    showPeak = !!v;
+    if (currentWorld) blit();
+  }
+
   GeoSim.Renderer = {
     CELL,
     init,
@@ -593,6 +689,7 @@ window.GeoSim = window.GeoSim || {};
     blit,
     setTimeTint,
     setGridVisible,
+    setPeakVisible,
     drawMoon,
     getMapCanvas: () => mapCanvas
   };

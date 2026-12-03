@@ -241,6 +241,7 @@ window.GeoSim = window.GeoSim || {};
     const seedInput  = document.getElementById('seedInput');
     const backBtn    = document.getElementById('backToMenuBtn');
     const gridToggle = document.getElementById('gridToggle');
+    const peakToggle = document.getElementById('peakToggle');
     const pauseBtn   = document.getElementById('pauseBtn');
     const speedBtn   = document.getElementById('speedBtn');
 
@@ -260,6 +261,9 @@ window.GeoSim = window.GeoSim || {};
     backBtn.addEventListener('click', backToMenu);
     gridToggle.addEventListener('change', function () {
       GeoSim.Renderer.setGridVisible(gridToggle.checked);
+    });
+    peakToggle.addEventListener('change', function () {
+      GeoSim.Renderer.setPeakVisible(peakToggle.checked);
     });
     pauseBtn.addEventListener('click', function () {
       GeoSim.Time.togglePause();
@@ -291,6 +295,9 @@ window.GeoSim = window.GeoSim || {};
 
     const gridToggle = document.getElementById('gridToggle');
     GeoSim.Renderer.setGridVisible(gridToggle ? gridToggle.checked : true);
+
+    const peakToggle = document.getElementById('peakToggle');
+    GeoSim.Renderer.setPeakVisible(peakToggle ? peakToggle.checked : false);
 
     bindEvents();
     showScreen('menu');

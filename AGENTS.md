@@ -22,7 +22,7 @@ GeoSim — процедурный 2D-симулятор острова, клим
 ## Документация
 - `docs/dev/GDD.md` — геймдизайн: концепция, биомы, время, климат.
 - `docs/dev/TDD.md` — архитектура, модули и публичные API.
-- `docs/dev/Roadmap & Changelog.md` — этапы и история версий (актуально v0.4.2).
+- `docs/dev/Roadmap & Changelog.md` — этапы и история версий (актуально v0.4.3).
 - `docs/dev/CONVENTIONS.md` — стиль кода и правила Git.
 - `docs/memory/Bugs.md`, `Decisions.md`, `Gotchas.md` — журналы проекта.
 - `docs/promo/` — тексты для itch.io, devlog и пресс-кит.

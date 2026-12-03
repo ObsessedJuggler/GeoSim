@@ -8,8 +8,9 @@
  *   { seed, width, height,
  *     elevation : Float32Array   // rawElevation 0..1 (для рендера/логики)
  *     biome     : Uint8Array     // 0..5
- *     peak      : { x, y, elevation }  // текущая вершина после вырезания чаши
+ *     peak      : { x, y, elevation }  // реальная вершина после вырезания чаши
  *     peakElevation : number          // = peak.elevation (для getElevationMeters)
+ *     lakeCenter : { x, y }           // центр кратера под будущее озеро
  *     seaLevel  : number               // 0.30
  *     getElevation(x,y)         — rawElevation 0..1
  *     getElevationMeters(x,y)   — метры над уровнем моря (0 для воды)
@@ -156,9 +157,15 @@ window.GeoSim = window.GeoSim || {};
 
     // --- 3b. Пересчитываем реальную вершину уже после вырезания чаши ---
     let actualPeak = 0;
+    let actualPeakIdx = 0;
     for (let i = 0; i < N; i++) {
-      if (elevation[i] > actualPeak) actualPeak = elevation[i];
+      if (elevation[i] > actualPeak) {
+        actualPeak = elevation[i];
+        actualPeakIdx = i;
+      }
     }
+    const actualPeakX = actualPeakIdx % width;
+    const actualPeakY = Math.floor(actualPeakIdx / width);
 
     // --- 4. Классификация биомов ---
     const biome = new Uint8Array(N);
@@ -173,7 +180,7 @@ window.GeoSim = window.GeoSim || {};
       height: height,
       elevation: elevation,
       biome: biome,
-      peak: { x: peakX, y: peakY, elevation: actualPeak },
+      peak: { x: actualPeakX, y: actualPeakY, elevation: actualPeak },
       peakElevation: actualPeak,
       seaLevel: SEA_LEVEL,
       lakeCenter: { x: peakX, y: peakY },
