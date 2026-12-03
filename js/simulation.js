@@ -18,10 +18,10 @@
  *   dewPoint = spawnTemp − 4…8     — своя «точка конденсации», полученная при рождении
  *   пока T под облаком < dewPoint — облако темнеет и льёт дождь,
  *     moisture убывает, при 0 → dying
- *   если облако не дождит и life > 90 с → dying (естественное старение)
+ *   если облако не дождит и life > 180 сим-с → dying (естественное старение)
  *
  * Ветер:
- *   cos(2π·(h−15)/24)·0.5 кл/с     — днём к центру острова, ночью к берегу
+ *   cos(2π·(h−15)/24)·0.28 кл/с    — днём к центру острова, ночью к берегу
  *   сглажено, без резких скачков.
  *
  * Экспорт: window.GeoSim.Simulation
@@ -34,12 +34,12 @@ window.GeoSim = window.GeoSim || {};
 
   // ---------- Константы ----------
 
-  const MAX_CLOUDS        = 12;    // 12–18 по ТЗ; выбрано по нижней границе для слабых ноутбуков
+  const MAX_CLOUDS        = 8;     // safety cap: спокойное небо, без толпы над горой
   const MAX_RAINDROPS     = 500;   // safety cap
-  const SPAWN_RATE_DAY    = 0.5;   // облаков/сек при полном дне
-  const SPAWN_RATE_NIGHT  = 0.08;  // облаков/сек ночью
+  const SPAWN_RATE_DAY    = 0.18;  // облаков/сим-с при полном дне (1 сим-с = 30 игровых сек)
+  const SPAWN_RATE_NIGHT  = 0.025; // облаков/сим-с ночью
   const MAX_SIM_STEP      = 0.15;  // сек — клампим, чтобы на 256x не телепортировались
-  const CLOUD_MAX_LIFE    = 90;    // сек без дождя → естественное старение
+  const CLOUD_MAX_LIFE    = 180;   // сим-с без дождя → естественное старение (~90 игровых мин)
 
   // ---------- Живое озеро (динамический слой поверх статичной чаши) ----------
   // Статичная чаша живёт в world (lakeBasin/lakeDepth/lakeLevel/lakeSpillPoint).
@@ -147,8 +147,10 @@ window.GeoSim = window.GeoSim || {};
       temp += 1.0 - 3 * diurnalPhase;
     }
 
-    // 4. Теневой северо-восточный склон (солнце с ЮЗ); вода не затеняется склоном
-    if (!isLake && biome >= 2 && biome <= 5) {
+    // 4. Теневой северо-восточный склон (солнце с ЮЗ); вода и чаша озера не затеняются склоном.
+    // Чаша исключена целиком (и мокрая, и сухая): в v0.6.0 вся чаша не получала тень,
+    // а вырезанная чаша чаще попадает под условие isShadowSlope, создавая лишнее охлаждение.
+    if (!inBasin && biome >= 2 && biome <= 5) {
       if (isShadowSlope(x, y)) temp -= 1.5 * diurnalPhase;
     }
 
@@ -314,17 +316,18 @@ window.GeoSim = window.GeoSim || {};
     const dy = cy - cloud.y;
     const dist = Math.sqrt(dx * dx + dy * dy) || 1;
 
-    // Сглаженный бриз: +0.5 днём (к центру), −0.5 ночью (к краям).
+    // Сглаженный бриз: +0.28 днём (к центру), −0.28 ночью (к краям).
     // Ноль на 09:00 и 21:00 — естественная смена морского/берегового бриза.
+    // 0.28 кл/сим-с = 33.6 кл/игровой час: путь океан→центр ~2.5 игровых часа.
     const phase    = Math.cos(2 * Math.PI * (hour - 15) / 24);
-    const strength = phase * 0.5;
+    const strength = phase * 0.28;
 
     cloud.x += (dx / dist) * strength * dt;
     cloud.y += (dy / dist) * strength * dt;
 
     // Небольшое случайное блуждание для натуральности
-    cloud.x += (Math.random() - 0.5) * 0.35 * dt;
-    cloud.y += (Math.random() - 0.5) * 0.35 * dt;
+    cloud.x += (Math.random() - 0.5) * 0.20 * dt;
+    cloud.y += (Math.random() - 0.5) * 0.20 * dt;
   }
 
   /** Мягкое раздвигание облаков-сфер (упругое отталкивание). */
@@ -413,71 +416,79 @@ window.GeoSim = window.GeoSim || {};
     if (timeState && timeState.paused) return;
 
     const speedMul = (timeState && timeState.speedMultiplier) || 1;
-    const effDt = Math.min(dt * speedMul, MAX_SIM_STEP);
-    if (effDt <= 0) return;
+    let remaining = dt * speedMul;
+    if (remaining <= 0) return;
 
-    const hour = getHourSafe(timeState);
-    const diurnalCos = Math.cos(2 * Math.PI * (hour - 15) / 24);
-    const dayFactor = Math.max(0, diurnalCos);   // 1 в 15:00, 0 в 03:00
+    // На высоких скоростях делим кадр на подшаги MAX_SIM_STEP, чтобы облака
+    // не «телепортировались» и при этом проходили реальный путь за игровое время.
+    // Ограничение числа подшагов защищает от зависания при редком лаг-спайке.
+    for (let step = 0; step < 600 && remaining > 1e-9; step++) {
+      const effDt = Math.min(remaining, MAX_SIM_STEP);
+      remaining -= effDt;
 
-    // 1. Возможно, новое облако
-    trySpawnCloud(effDt, dayFactor, timeState);
+      const hour = getHourSafe(timeState);
+      const diurnalCos = Math.cos(2 * Math.PI * (hour - 15) / 24);
+      const dayFactor = Math.max(0, diurnalCos);   // 1 в 15:00, 0 в 03:00
 
-    // 2. Движение и умирание (alpha)
-    for (let i = 0; i < clouds.length; i++) {
-      const cloud = clouds[i];
-      cloud.life += effDt;
+      // 1. Возможно, новое облако
+      trySpawnCloud(effDt, dayFactor, timeState);
 
-      if (cloud.dying) {
-        cloud.alpha -= effDt * 0.4;
-      } else {
-        const windScale = cloud.raining ? 0.3 : 1.0;   // дождевые тучи тяжёлые
-        applyWind(cloud, effDt * windScale, hour);
+      // 2. Движение и умирание (alpha)
+      for (let i = 0; i < clouds.length; i++) {
+        const cloud = clouds[i];
+        cloud.life += effDt;
+
+        if (cloud.dying) {
+          cloud.alpha -= effDt * 0.4;
+        } else {
+          const windScale = cloud.raining ? 0.3 : 1.0;   // дождевые тучи тяжёлые
+          applyWind(cloud, effDt * windScale, hour);
+        }
       }
-    }
 
-    // 3. Столкновения — после движения
-    resolveCollisions();
+      // 3. Столкновения — после движения
+      resolveCollisions();
 
-    // 4. Конденсация / дождь / естественное старение
-    let lakeRain = 0;   // влага, выпавшая над чашей озера за шаг (для живого озера)
-    for (let i = 0; i < clouds.length; i++) {
-      const cloud = clouds[i];
-      if (cloud.dying) continue;
+      // 4. Конденсация / дождь / естественное старение
+      let lakeRain = 0;   // влага, выпавшая над чашей озера за шаг (для живого озера)
+      for (let i = 0; i < clouds.length; i++) {
+        const cloud = clouds[i];
+        if (cloud.dying) continue;
 
-      const temp     = getTemperature(cloud.x, cloud.y, timeState);
-      const condense = cloud.dewPoint - temp;
+        const temp     = getTemperature(cloud.x, cloud.y, timeState);
+        const condense = cloud.dewPoint - temp;
 
-      if (condense > 0 && cloud.moisture > 0) {
-        cloud.raining = true;
-        const intensity = Math.min(1, condense * 0.12);
-        const beforeMoisture = cloud.moisture;
-        cloud.moisture = Math.max(0, cloud.moisture - intensity * effDt * 0.3);
-        const dMoisture = beforeMoisture - cloud.moisture;
-        if (dMoisture > 0 && cloudOverLake(cloud)) lakeRain += dMoisture;
+        if (condense > 0 && cloud.moisture > 0) {
+          cloud.raining = true;
+          const intensity = Math.min(1, condense * 0.12);
+          const beforeMoisture = cloud.moisture;
+          cloud.moisture = Math.max(0, cloud.moisture - intensity * effDt * 0.3);
+          const dMoisture = beforeMoisture - cloud.moisture;
+          if (dMoisture > 0 && cloudOverLake(cloud)) lakeRain += dMoisture;
 
-        const dropsPerSec = 10 + 30 * intensity;
-        const expected    = dropsPerSec * effDt;
-        const count       = Math.floor(expected) + (Math.random() < (expected % 1) ? 1 : 0);
-        for (let k = 0; k < count; k++) spawnRaindrop(cloud);
+          const dropsPerSec = 10 + 30 * intensity;
+          const expected    = dropsPerSec * effDt;
+          const count       = Math.floor(expected) + (Math.random() < (expected % 1) ? 1 : 0);
+          for (let k = 0; k < count; k++) spawnRaindrop(cloud);
 
-        if (cloud.moisture <= 0) cloud.dying = true;
-      } else {
-        cloud.raining = false;
-        if (cloud.life > CLOUD_MAX_LIFE) cloud.dying = true;
+          if (cloud.moisture <= 0) cloud.dying = true;
+        } else {
+          cloud.raining = false;
+          if (cloud.life > CLOUD_MAX_LIFE) cloud.dying = true;
+        }
       }
+
+      // 5. Удаление исчезнувших
+      for (let i = clouds.length - 1; i >= 0; i--) {
+        if (clouds[i].alpha <= 0.01) clouds.splice(i, 1);
+      }
+
+      // 6. Капли
+      updateRaindrops(effDt);
+
+      // 7. Живое озеро: дождь наполняет, испарение уменьшает (пауза уже отсечена).
+      updateLake(effDt, lakeRain);
     }
-
-    // 5. Удаление исчезнувших
-    for (let i = clouds.length - 1; i >= 0; i--) {
-      if (clouds[i].alpha <= 0.01) clouds.splice(i, 1);
-    }
-
-    // 6. Капли
-    updateRaindrops(effDt);
-
-    // 7. Живое озеро: дождь наполняет, испарение уменьшает (пауза уже отсечена).
-    updateLake(effDt, lakeRain);
   }
 
   function getClouds()    { return clouds; }
