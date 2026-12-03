@@ -1,7 +1,7 @@
 /**
  * js/renderer.js
  * Рендер карты (один раз в mapCanvas) + динамические слои погоды в blit():
- *   тени облаков (смещены на ЮВ) → облака → капли дождя → суточный фильтр.
+ *   тени облаков (смещены на СВ) → облака → капли дождя → суточный фильтр.
  * Порядок важен: фильтр накладывается последним, чтобы тучи темнели вместе с миром.
  *
  * Дождевые тучи — плотные и свинцово-тёмные; обычные — светлые и воздушные.
@@ -209,7 +209,8 @@ window.GeoSim = window.GeoSim || {};
         const r = world.elevation[y * W + Math.min(W - 1, x + 1)];
         const t = world.elevation[Math.max(0, y - 1) * W + x];
         const b = world.elevation[Math.min(H - 1, y + 1) * W + x];
-        let shade = 1 + ((r - l) + (b - t)) * 4.5;
+        // Свет с ЮЗ: освещены западные и южные склоны, тени — на СВ
+        let shade = 1 + ((r - l) - (b - t)) * 4.5;
         shade = clamp(shade, 0.6, 1.5);
         if (shade < 1) {
           ctx.fillStyle = `rgba(0, 0, 0, ${(1 - shade) * 0.55})`;
@@ -335,7 +336,7 @@ window.GeoSim = window.GeoSim || {};
     for (let i = 0; i < g.clouds.length; i++) {
       const c = g.clouds[i];
       const cx = c.x * scale + c.radius * scale * 0.65;
-      const cy = c.y * scale + c.radius * scale * 0.75;
+      const cy = c.y * scale - c.radius * scale * 0.75;
       const r  = c.radius * scale * 0.9;
       const alpha = c.alpha * 0.22;
       if (alpha < 0.02) continue;
@@ -393,13 +394,13 @@ window.GeoSim = window.GeoSim || {};
       ctx.arc(cx + R * 0.35, cy - R * 0.55, R * 0.65, 0, TAU);
       ctx.fill();
 
-      // Блик сверху (для лёгких — яркий, для грозовых — еле заметный)
+      // Блик с юго-запада (для лёгких — яркий, для грозовых — еле заметный)
       if (hlAlpha > 0.03) {
         ctx.globalAlpha = hlAlpha;
         ctx.fillStyle = hlColor;
         ctx.beginPath();
-        ctx.arc(cx - R * 0.35, cy - R * 0.55, R * 0.45, 0, TAU);
-        ctx.arc(cx + R * 0.30, cy - R * 0.60, R * 0.35, 0, TAU);
+        ctx.arc(cx - R * 0.35, cy + R * 0.55, R * 0.45, 0, TAU);
+        ctx.arc(cx + R * 0.30, cy + R * 0.60, R * 0.35, 0, TAU);
         ctx.fill();
       }
 

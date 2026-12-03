@@ -12,7 +12,7 @@
  *   вода:    +3.5 − 7·diurnalPhase  (теплоёмкость)
  *   пляж:    −1.5 + 4·diurnalPhase
  *   лес:     +1.0 − 3·diurnalPhase  (тень днём, тепло ночью)
- *   теневой склон (СЗ-сосед выше): −1.5·diurnalPhase
+ *   теневой склон (ЮЗ-сосед выше): −1.5·diurnalPhase
  *
  * Модель облака:
  *   dewPoint = spawnTemp − 4…8     — своя «точка конденсации», полученная при рождении
@@ -108,7 +108,7 @@ window.GeoSim = window.GeoSim || {};
       temp += 1.0 - 3 * diurnalPhase;
     }
 
-    // 4. Теневой юго-восточный склон (солнце с СЗ)
+    // 4. Теневой северо-восточный склон (солнце с ЮЗ)
     if (biome >= 2 && biome <= 5) {
       if (isShadowSlope(x, y)) temp -= 1.5 * diurnalPhase;
     }
@@ -116,11 +116,11 @@ window.GeoSim = window.GeoSim || {};
     return Math.round(temp * 10) / 10;
   }
 
-  /** Склоны, обращённые на ЮВ: СЗ-сосед выше на >0.03 rawElevation. */
+  /** Склоны, обращённые на СВ: ЮЗ-сосед выше на >0.03 rawElevation. */
   function isShadowSlope(gx, gy) {
     const own = world.getElevation(gx, gy);
-    const nw  = world.getElevation(gx - 1, gy - 1);
-    return (nw - own) > 0.03;
+    const sw  = world.getElevation(gx - 1, gy + 1);
+    return (sw - own) > 0.03;
   }
 
   // ---------- Облака ----------
