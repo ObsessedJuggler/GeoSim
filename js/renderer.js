@@ -379,6 +379,62 @@ window.GeoSim = window.GeoSim || {};
     return (world && typeof world.lakeLevel === 'number') ? world.lakeLevel : 0;
   }
 
+  function drawSprings(ctx, world) {
+    const springs = world && world.springs;
+    if (!springs || !springs.length) return;
+    const sim = GeoSim.Simulation;
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    for (let i = 0; i < springs.length; i++) {
+      const s = springs[i];
+      if (s.kind !== 'land') continue; // озёрный ключ под водой, не рисуем
+      const flow = (sim && typeof sim.getSpringFlowRate === 'function') ? sim.getSpringFlowRate(s.id) : (s.baseFlow || 0);
+      const active = flow > 0.00001;
+      const alpha = active ? 0.85 : 0.25;
+
+      // Ручеёк: линия вниз по склону.
+      const path = s.path || [];
+      if (path.length > 0) {
+        ctx.strokeStyle = `rgba(90, 185, 230, ${alpha})`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(s.x * CELL + CELL / 2, s.y * CELL + CELL / 2);
+        for (let p = 0; p < path.length; p++) {
+          const pt = path[p];
+          ctx.lineTo(pt.x * CELL + CELL / 2, pt.y * CELL + CELL / 2);
+        }
+        ctx.stroke();
+
+        // Тонкая светлая сердцевина для читаемости.
+        ctx.strokeStyle = `rgba(185, 235, 255, ${active ? 0.55 : 0.15})`;
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.moveTo(s.x * CELL + CELL / 2, s.y * CELL + CELL / 2);
+        for (let p = 0; p < path.length; p++) {
+          const pt = path[p];
+          ctx.lineTo(pt.x * CELL + CELL / 2, pt.y * CELL + CELL / 2);
+        }
+        ctx.stroke();
+      }
+
+      // Источник: маленькая голубая метка.
+      const cx = s.x * CELL + CELL / 2;
+      const cy = s.y * CELL + CELL / 2;
+      ctx.fillStyle = `rgba(140, 225, 255, ${active ? 0.95 : 0.35})`;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = `rgba(230, 250, 255, ${active ? 0.9 : 0.3})`;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
   function drawContours(ctx, world) {
     const W = world.width, H = world.height;
     const step = 0.05;
@@ -781,6 +837,15 @@ window.GeoSim = window.GeoSim || {};
     // Живое озеро: отдельный слой поверх рельефа, под облаками/дождём.
     renderLakeLayer();
     if (lakeCanvas) ctx.drawImage(lakeCanvas, 0, 0, canvas.width, canvas.height);
+
+    // Наземные ключи и ручейки (статичные пути, активность зависит от аквифера).
+    if (currentWorld && currentWorld.springs && currentWorld.springs.length) {
+      const pxW = currentWorld.width * CELL, pxH = currentWorld.height * CELL;
+      ctx.save();
+      ctx.scale(canvas.width / pxW, canvas.height / pxH);
+      drawSprings(ctx, currentWorld);
+      ctx.restore();
+    }
 
     // Сетка остаётся поверх воды, как и на суше.
     if (showGrid && currentWorld) {

@@ -93,10 +93,22 @@ window.GeoSim = window.GeoSim || {};
                  : 0;
     const temp  = sim && sim.getTemperature ? sim.getTemperature(gx, gy) : null;
 
+    let springText = '—';
+    if (world.springs && GeoSim.Hydrology && typeof GeoSim.Hydrology.springAt === 'function') {
+      const sp = GeoSim.Hydrology.springAt(world.springs, gx, gy);
+      if (sp) {
+        const flow = (sim && typeof sim.getSpringFlowRate === 'function') ? sim.getSpringFlowRate(sp.id) : 0;
+        const active = flow > 0.00001;
+        const kind = sp.kind === 'lake' ? 'дно озера' : (sp.label || 'ключ');
+        springText = (sp.kind === 'lake' ? 'подземный ключ' : 'ключ') + ' (' + kind + ')' + (active ? '' : ', пересох');
+      }
+    }
+
     document.getElementById('inspXY').textContent    = '(' + fmtCoord(dispX) + ', ' + fmtCoord(dispY) + ')';
     document.getElementById('inspElev').textContent  = elevM + ' м';
     document.getElementById('inspDepth').textContent = wet ? depthM + ' м' : '—';
     document.getElementById('inspBiome').textContent = world.getBiomeLabel(gx, gy);
+    document.getElementById('inspSpring').textContent = springText;
     document.getElementById('inspTemp').textContent  = temp == null ? '—' : fmtTemp(temp);
     document.getElementById('inspector').classList.remove('hidden');
   }

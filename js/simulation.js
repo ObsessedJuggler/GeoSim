@@ -51,9 +51,18 @@ window.GeoSim = window.GeoSim || {};
   // Баланс живого озера (effDt — тот же шаг, что и у облаков: пауза/1x–256x/maxStep).
   // Испарение: без дождя полное озеро (~20 клеток, объём ~1.0) мелеет за ~16 игровых часов.
   // Дождь: несколько проходов туч над чашей заметно пополняют, но не мгновенно до перелива.
-  const LAKE_EVAP_RATE   = 0.000025; // испарение: объём / мокрая клетка / сек (effDt)
+  const LAKE_EVAP_RATE   = 0.000025; // испарение: объём / мокрая клетка / сим-с (effDt)
   const LAKE_RAIN_SCALE  = 0.8;      // вклад дождя: доля выпавшей влаги → объём воды
   const LAKE_LEVEL_EPS   = 1e-6;     // запас: текущий уровень строго ниже точки перелива
+
+  // ---------- Подземные воды (аквиферы и источники) ----------
+  // Аквиферы — невидимые резервуары с объёмом; старт = capacity.
+  // Дождь над сушей (не озеро, не океан) даёт инфильтрацию → пополняет аквиферы.
+  // Источник расходует объём своего аквифера: flow = baseFlow * fill * dt.
+  // Озёрный ключ даёт базовый приток в lakeVolume. Наземные ключи — видимые ручейки;
+  // если путь ручейка доходит до чаши озера — тоже даёт приток.
+  const GROUND_RECHARGE_SCALE = 0.55; // доля влаги дождя над сушей → грунтовые воды
+  const SPRING_MIN_FILL       = 0.01; // ниже — источник почти пересох
 
   // ---------- Состояние ----------
 
@@ -75,6 +84,11 @@ window.GeoSim = window.GeoSim || {};
   let lakeWaterLevel   = 0;     // ТЕКУЩИЙ уровень воды raw
   let lakeWaterCells   = [];    // мокрые клетки [{x, y, index}]
   let lakeWaterSet     = new Set();  // индексы мокрых клеток
+
+  // Подземные воды — динамические объёмы (статика в world.aquifers/springs):
+  let aquiferVolumes   = Object.create(null); // id -> текущий объём
+  let springs          = [];    // ссылка на world.springs
+  let springFlowRates  = Object.create(null); // id -> текущий расход (объём/сим-с)
 
   // ---------- Утилиты ----------
 
@@ -263,13 +277,21 @@ window.GeoSim = window.GeoSim || {};
     return false;
   }
 
-  /** Шаг живого озера: дождь (накоплено lakeRain) наполняет, испарение уменьшает. */
+  /** Шаг живого озера и грунтовых вод: дождь, ключи, испарение. */
   function updateLake(lakeDt, lakeRain) {
+    if (lakeDt <= 0) return;
+
+    // Источники расходуют аквиферы; озёрный ключ/ручьи дают приток в озеро.
+    const springIn = springDischargeAndLakeInflow(lakeDt);
+
     if (lakeBasinCells.length === 0) return;
+
+    // Баланс озера: приток дождя + приток ключей - испарение с поверхности.
     let delta = 0;
     if (isFinite(lakeRain) && lakeRain > 0) delta += lakeRain * LAKE_RAIN_SCALE;
+    if (isFinite(springIn) && springIn > 0) delta += springIn;
     const wet = lakeWaterCells.length;
-    if (wet > 0 && lakeDt > 0) delta -= LAKE_EVAP_RATE * wet * lakeDt;
+    if (wet > 0) delta -= LAKE_EVAP_RATE * wet * lakeDt;
     if (delta !== 0) addLakeVolume(delta);
   }
 
@@ -386,6 +408,128 @@ window.GeoSim = window.GeoSim || {};
     }
   }
 
+  // ---------- Подземные воды ----------
+
+  function initAquifers(w) {
+    aquiferVolumes = Object.create(null);
+    springFlowRates = Object.create(null);
+    springs = (w && Array.isArray(w.springs)) ? w.springs : [];
+    const aquifers = (w && Array.isArray(w.aquifers)) ? w.aquifers : [];
+    for (let i = 0; i < aquifers.length; i++) {
+      const a = aquifers[i];
+      const cap = (typeof a.capacity === 'number' && a.capacity > 0) ? a.capacity : 0;
+      aquiferVolumes[a.id] = cap; // старт = полный
+    }
+    for (let i = 0; i < springs.length; i++) springFlowRates[springs[i].id] = 0;
+  }
+
+  function aquiferFill(id) {
+    if (!world || !world.aquifers) return 0;
+    const a = world.aquifers.find(function (x) { return x.id === id; });
+    if (!a) return 0;
+    const cap = (typeof a.capacity === 'number' && a.capacity > 0) ? a.capacity : 0;
+    const vol = aquiferVolumes[id];
+    const v = (typeof vol === 'number' && isFinite(vol)) ? vol : 0;
+    return cap > 0 ? clamp(v / cap, 0, 1) : 0;
+  }
+
+  function addAquiferVolume(id, delta) {
+    if (!world || !world.aquifers) return 0;
+    const a = world.aquifers.find(function (x) { return x.id === id; });
+    if (!a) return 0;
+    const cap = (typeof a.capacity === 'number' && a.capacity > 0) ? a.capacity : 0;
+    const cur = (typeof aquiferVolumes[id] === 'number') ? aquiferVolumes[id] : 0;
+    let next = cur + (isFinite(delta) ? delta : 0);
+    if (next < 0) next = 0;
+    if (next > cap) next = cap;
+    aquiferVolumes[id] = next;
+    return next - cur;
+  }
+
+  function springFlow(spring, dt) {
+    if (!spring || dt <= 0) return 0;
+    const fill = aquiferFill(spring.aquiferId);
+    if (fill <= 0) return 0;
+    const want = (spring.baseFlow || 0) * fill * dt;
+    if (want <= 0) return 0;
+    // Не можем взять больше, чем есть в аквифере.
+    const taken = -addAquiferVolume(spring.aquiferId, -want); // add negative returns delta
+    return taken > 0 ? taken : 0;
+  }
+
+  function isLandCell(x, y) {
+    if (!world) return false;
+    const xi = clamp(Math.floor(x), 0, world.width - 1);
+    const yi = clamp(Math.floor(y), 0, world.height - 1);
+    const i = yi * world.width + xi;
+    const e = world.elevation[i];
+    const sea = (world.seaLevel != null) ? world.seaLevel : 0.30;
+    if (e <= sea) return false;
+    if (world.lakeBasin && world.lakeBasin[i]) return false;
+    return true;
+  }
+
+  function rechargeAquifersAt(x, y, moisture) {
+    if (!world || !world.aquifers || !moisture || moisture <= 0) return;
+    const aquifers = world.aquifers;
+    const recharge = moisture * GROUND_RECHARGE_SCALE;
+    // Пространственная модель MVP: дождь над сушей питает аквиферы, в чью область
+    // питания попадает точка дождя; если ни один не накрывает — ближайший.
+    let best = -1;
+    let bestD2 = Infinity;
+    let weightTotal = 0;
+    const weights = [];
+    for (let i = 0; i < aquifers.length; i++) {
+      const a = aquifers[i];
+      const r = (typeof a.rechargeRadius === 'number') ? a.rechargeRadius : 12;
+      const dx = x - a.x, dy = y - a.y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestD2) { bestD2 = d2; best = i; }
+      const inside = d2 <= r * r;
+      const w = inside ? (1 - (d2 / (r * r + 1))) : 0;
+      weights.push(w);
+      weightTotal += w;
+    }
+    if (weightTotal <= 0) {
+      if (best >= 0) weights[best] = 1, weightTotal = 1;
+      else return;
+    }
+    for (let i = 0; i < aquifers.length; i++) {
+      const w = weights[i];
+      if (w <= 0) continue;
+      const a = aquifers[i];
+      const cap = a.capacity || 0;
+      const vol = aquiferVolumes[a.id] || 0;
+      const need = Math.max(0, cap - vol);
+      if (need <= 0) continue;
+      addAquiferVolume(a.id, Math.min(recharge * (w / weightTotal), need));
+    }
+  }
+
+  function springDischargeAndLakeInflow(lakeDt) {
+    let lakeIn = 0;
+    for (let i = 0; i < springs.length; i++) {
+      const s = springs[i];
+      const flow = springFlow(s, lakeDt); // объём за шаг
+      springFlowRates[s.id] = lakeDt > 0 ? (flow / lakeDt) : 0;
+      if (flow <= 0) continue;
+      if (s.kind === 'lake') {
+        lakeIn += flow;
+      } else if (s.kind === 'land') {
+        // Наземный ручеёк: если путь доходит до чаши озера — питает озеро.
+        const path = s.path || [];
+        let reachesLake = false;
+        for (let p = 0; p < path.length; p++) {
+          const cell = path[p];
+          if (world.lakeBasin && world.lakeBasin[cell.index]) { reachesLake = true; break; }
+        }
+        if (reachesLake) lakeIn += flow * 0.7; // часть теряется по пути (MVP)
+        // Иначе вода уходит в землю/океан/испаряется по пути — до влажности почвы не накапливаем.
+      }
+    }
+    return lakeIn;
+  }
+
   // ---------- Публичный API ----------
 
   function init(w) {
@@ -395,6 +539,7 @@ window.GeoSim = window.GeoSim || {};
     spawnAccumulator = 0;
     oceanCellsCache = null;
     initLake(w);
+    initAquifers(w);
   }
 
   function reset() {
@@ -404,6 +549,8 @@ window.GeoSim = window.GeoSim || {};
     // Живое озеро — вернуть стартовую текущую воду (статичная чаша не менялась).
     lakeVolume = lakeInitialVol;
     recomputeLake();
+    // Аквиферы — снова полные.
+    initAquifers(world);
   }
 
   /**
@@ -450,7 +597,7 @@ window.GeoSim = window.GeoSim || {};
       resolveCollisions();
 
       // 4. Конденсация / дождь / естественное старение
-      let lakeRain = 0;   // влага, выпавшая над чашей озера за шаг (для живого озера)
+      let lakeRain = 0;   // влага, выпавшая над чашей озера за шаг
       for (let i = 0; i < clouds.length; i++) {
         const cloud = clouds[i];
         if (cloud.dying) continue;
@@ -464,7 +611,14 @@ window.GeoSim = window.GeoSim || {};
           const beforeMoisture = cloud.moisture;
           cloud.moisture = Math.max(0, cloud.moisture - intensity * effDt * 0.3);
           const dMoisture = beforeMoisture - cloud.moisture;
-          if (dMoisture > 0 && cloudOverLake(cloud)) lakeRain += dMoisture;
+          if (dMoisture > 0) {
+            if (cloudOverLake(cloud)) {
+              lakeRain += dMoisture;
+            } else if (isLandCell(cloud.x, cloud.y)) {
+              rechargeAquifersAt(cloud.x, cloud.y, dMoisture);
+            }
+            // дождь над океаном не учитываем в балансе острова
+          }
 
           const dropsPerSec = 10 + 30 * intensity;
           const expected    = dropsPerSec * effDt;
@@ -486,7 +640,7 @@ window.GeoSim = window.GeoSim || {};
       // 6. Капли
       updateRaindrops(effDt);
 
-      // 7. Живое озеро: дождь наполняет, испарение уменьшает (пауза уже отсечена).
+      // 7. Гидрология: ключи, дождь/испарение озера (инфильтрация учтена в шаге 4).
       updateLake(effDt, lakeRain);
     }
   }
@@ -534,6 +688,31 @@ window.GeoSim = window.GeoSim || {};
     };
   }
 
+  function getAquifersState() {
+    const aquifers = (world && Array.isArray(world.aquifers)) ? world.aquifers : [];
+    return aquifers.map(function (a) {
+      const cap = a.capacity || 0;
+      const vol = aquiferVolumes[a.id] || 0;
+      return {
+        id: a.id,
+        x: a.x, y: a.y,
+        kind: a.kind,
+        capacity: cap,
+        volume: vol,
+        fill: cap > 0 ? clamp(vol / cap, 0, 1) : 0
+      };
+    });
+  }
+
+  function getSprings() {
+    return springs.slice();
+  }
+
+  function getSpringFlowRate(id) {
+    const v = springFlowRates[id];
+    return (typeof v === 'number' && isFinite(v)) ? v : 0;
+  }
+
   GeoSim.Simulation = {
     init:            init,
     reset:           reset,
@@ -551,8 +730,13 @@ window.GeoSim = window.GeoSim || {};
     getLakeWaterDepthMeters: getLakeWaterDepthMeters,
     isLakeWater:            isLakeWater,
     getLakeState:           getLakeState,
-    // Константы модели живого озера (для доков/проверок):
-    LAKE_EVAP_RATE:  LAKE_EVAP_RATE,
-    LAKE_RAIN_SCALE: LAKE_RAIN_SCALE
+    // Подземные воды / ключи:
+    getAquifersState:  getAquifersState,
+    getSprings:        getSprings,
+    getSpringFlowRate: getSpringFlowRate,
+    // Константы модели (для доков/проверок):
+    LAKE_EVAP_RATE:         LAKE_EVAP_RATE,
+    LAKE_RAIN_SCALE:        LAKE_RAIN_SCALE,
+    GROUND_RECHARGE_SCALE:  GROUND_RECHARGE_SCALE
   };
 })(window.GeoSim);

@@ -1,8 +1,8 @@
 # GeoSim — Technical Design Document (TDD)
 
-**Версия документа:** 1.3  
-**Актуальная сборка:** v0.6.0  
-**Среда исполнения:** Браузер (Desktop Web, локальный запуск по протоколу `file://` без HTTP-сервера)  
+**Версия документа:** 1.3
+**Актуальная сборка:** v0.6.0
+**Среда исполнения:** Браузер (Desktop Web, локальный запуск по протоколу `file://` без HTTP-сервера)
 **Технологический стек:** HTML5 (Canvas 2D), CSS3, Vanilla JavaScript (ES6+)
 
 ---
@@ -81,13 +81,21 @@ GeoSim/
   - `isLakeBasin(gx, gy)` — входит ли клетка в озеро.
   - `getLakeDepthMeters(gx, gy)` — глубина озера в метрах; на суше `0`.
   - `getBiome(gx, gy)` / `getBiomeLabel(gx, gy)` — индекс и русское название биома.
-  - Поля: `width`, `height`, `peak`, `peakElevation`, `seaLevel` (`0.30`), `lakeCenter`, `lakeRadius`, `lakeLevel`, `lakeLevelMeters`, `lakeBasin`, `lakeDepth`, `lakeSpillPoint`, `lakePlacement`. `peak` — реальная самая высокая клетка после вырезания чаши; `lakeCenter` — центр чаши на склоне; `lakeSpillPoint` — самая низкая точка кромки (будущий исток реки); `lakePlacement` — `'slope'` или `'summit'`.
+  - Поля: `width`, `height`, `peak`, `peakElevation`, `seaLevel` (`0.30`), `lakeCenter`, `lakeRadius`, `lakeLevel`, `lakeLevelMeters`, `lakeBasin`, `lakeDepth`, `lakeSpillPoint`, `lakePlacement`, `aquifers`, `springs`. `peak` — реальная самая высокая клетка после вырезания чаши; `lakeCenter` — центр чаши на склоне; `lakeSpillPoint` — самая низкая точка кромки (будущий исток реки); `lakePlacement` — `'slope'` или `'summit'`. `aquifers`/`springs` — статичная гидрология, генерируется `GeoSim.Hydrology`.
 
 ### 3.3. `GeoSim.Lake` (`js/lake.js`)
 Чаша горного озера на склоне. Вынесено из `GeoSim.World`; не рисует воду и не хранит состояние. Визуальный слой воды рисует `GeoSim.Renderer` (§3.6).
 - **Публичный API:** `build(elevation, width, height, noiseLake, { peakX, peakY, originalPeak })` → `{ centerX, centerY, radius, placement, cut, level, lakeBasin, lakeDepth, lakeSpillPoint }`. Мутирует `elevation` на месте (вырезает чашу). Константы `SEA_LEVEL`, `LAKE_RIM_RADIUS`, `LAKE_FREEBOARD`, `LAKE_CENTER_DEPTH`. Подключается после `js/world.js`; сохраняет совместимость, добавляя `LAKE_RIM_RADIUS`, `LAKE_FREEBOARD`, `LAKE_CENTER_DEPTH` в `GeoSim.World`.
 - **Геометрия:** кольцо `6.0–8.5` клетки от вершины, чаша радиусом `4.8`, адаптивная глубина `0.18–0.30` raw, уровень `0.006` raw ниже кромки, площадь `14–50`, поперечник `4–9`, вершина не в воде; запасные поиски `4.5–11.0` и чаша у вершины (`'summit'`). Вывод данных (`lakeBasin`, `lakeDepth`, `lakeSpillPoint`) — как в `GeoSim.World` (§3.2).
 - **Живое озеро (чистые функции над статичной чашей, без состояния):** статика `lakeBasin`/`lakeDepth`/`lakeLevel` отделена от текущей воды. Мокрая клетка — дно строго ниже текущего уровня `waterLevel`. Объём `volume = Σ(waterLevel − дно)` по мокрым клеткам (1 клетка = 1). `basinCellsOf(world)`, `basinBottomsOf(world)`, `minBottomOf(world[, bottoms])`, `spillLimitOf(world)`, `volumeFromLevel(world, level[, bottoms])`, `levelFromVolume(world, volume, maxLevel[, bottoms])`, `capacityOf(world[, bottoms])`, `isWaterAtLevel(world, x, y, level)`, `depthAtLevel(world, x, y, level)`, `waterCellsAtLevel(world, level)`, `levelToMeters(world, rawLevel)`. Динамику держит `GeoSim.Simulation` (§3.4); `GeoSim.Lake` ничего не меняет.
+
+### 3.3a. `GeoSim.Hydrology` (`js/hydrology.js`)
+Генерирует подземные воды: аквиферы (невидимые резервуары) и источники/ключи. Статичная генерация от `seed`; динамические объёмы аквиферов хранятся в `GeoSim.Simulation`.
+- **Модель:** несколько аквиферов с `id, x, y, capacity, volume, rechargeRadius, kind`. Каждый источник привязан к аквиферу: `id, x, y, aquiferId, kind ('lake'|'land'), biome, label, baseFlow, path`. Озёрный ключ (`kind: 'lake'`) ставится в самой глубокой клетке `lakeBasin` и питает живое озеро. Наземные ключи (`kind: 'land'`) генерируются детерминированно на биомах скала/лес/трава; для них строится короткий путь стока вниз по склону (`traceDownhill`).
+- **Публичный API:**
+  - `build(world)` → `{ aquifers, springs }` — статичная генерация.
+  - `springAt(springs, x, y)` — источник в клетке или `null`.
+  - `traceDownhill(world, startX, startY, maxLen)` — путь стока вниз по уклону.
 
 ### 3.4. `GeoSim.Simulation` (`js/simulation.js`)
 Отвечает за динамические физические процессы в реальном времени.
@@ -101,13 +109,17 @@ GeoSim/
   - `update(dt, timeState)` — шаг симуляции с ограничением максимального `dt` (защита от «телепортации» частиц на скорости `256x`).
   - `getTemperature(gx, gy)` — температура в `°C`.
   - `getClouds()` / `getRaindrops()` — массивы активных погодных объектов для рендера.
-- **Живое озеро (Plan B):** отдельный динамический слой поверх статичной чаши (`world` не меняется; не биом; без реки). Состояние — `lakeVolume`; `lakeWaterLevel`/`lakeWaterCells` пересчитываются через `GeoSim.Lake`. Старт — статичный `world.lakeLevel`. Дождь наполняет (выпавшая `cloud.moisture` при туче над чашей ×`LAKE_RAIN_SCALE`, `cloudOverLake`), испарение уменьшает (`LAKE_EVAP_RATE` × мокрые клетки × `effDt`). Пауза останавливает; шаг тот же `effDt` (`maxStep`, `1x–256x`); уровень `[minBottom, spill)`, объём `[0, capacity]`, без NaN. Константы `LAKE_EVAP_RATE`, `LAKE_RAIN_SCALE`.
+- **Живое озеро (Plan B):** отдельный динамический слой поверх статичной чаши (`world` не меняется; не биом; без реки). Состояние — `lakeVolume`; `lakeWaterLevel`/`lakeWaterCells` пересчитываются через `GeoSim.Lake`. Старт — статичный `world.lakeLevel`. Дождь над чашей наполняет (`cloudOverLake` × `LAKE_RAIN_SCALE`), испарение уменьшает (`LAKE_EVAP_RATE` × мокрые клетки × `effDt`). Пауза останавливает; шаг тот же `effDt` (`maxStep`, `1x–256x`); уровень `[minBottom, spill)`, объём `[0, capacity]`, без NaN.
+- **Подземные воды:** аквиферы (`world.aquifers`) стартуют полными; текущие объёмы — состояние Simulation (`aquiferVolumes`). Дождь над сушей даёт инфильтрацию (`rechargeAquifersAt`, `GROUND_RECHARGE_SCALE`) в аквиферы по области питания/ближайшему. Источник расходует свой аквифер: `flow = baseFlow * fill * dt`. Озёрный ключ даёт базовый приток в `lakeVolume`; наземный ручеёк, чей путь доходит до чаши, даёт частичный приток. Резервуары невидимы, выходы наземных ключей видимы.
   - `getLakeWaterLevel()` / `getLakeWaterLevelMeters()` — текущий уровень raw / метры.
   - `getLakeWaterVolume()` — текущий объём; `getLakeWaterCells()` / `getLakeWaterCellCount()` — мокрые клетки.
   - `getLakeWaterDepth(gx, gy)` / `getLakeWaterDepthMeters(gx, gy)` — текущая глубина в клетке (`0` если сухо).
   - `isLakeWater(gx, gy)` — клетка сейчас под водой (чаша + уровень).
-  - `getLakeState()` — снимок: статика чаши (`basinCellCount`, `minBottom`, `initialLevel`, `initialVolume`, `initialLevelMeters`, `spillPoint`, `spillLimit`, `capacity`) отдельно от текущей воды (`waterLevel`, `waterLevelMeters`, `volume`, `waterCellCount`, `belowSpill`).
-  - `reset()` также возвращает живое озеро к стартовой воде.
+  - `getLakeState()` — снимок: статика чаши отдельно от текущей воды.
+  - `getAquifersState()` — снимок аквиферов (`id, x, y, kind, capacity, volume, fill`).
+  - `getSprings()` / `getSpringFlowRate(id)` — источники и текущий расход.
+  - `reset()` также возвращает живое озеро и аквиферы к начальному состоянию.
+  - Константы: `LAKE_EVAP_RATE`, `LAKE_RAIN_SCALE`, `GROUND_RECHARGE_SCALE`.
 
 ### 3.5. `GeoSim.Time` (`js/time.js`)
 Единый источник правды для игрового времени, календаря, фаз Луны и суточного светофильтра.
@@ -123,7 +135,7 @@ GeoSim/
 - **Процедурные текстуры:** При инициализации генерирует бесшовные тайлы (`128 × 128 px`, кратные размеру клетки `8 px`) для каждого из 6 биомов в скрытых offscreen-канвасах.
 - **Кэширование ландшафта:** `renderMap(world)` один раз отрисовывает в offscreen `mapCanvas` (`960 × 960 px`) текстуры биомов, направленное освещение (hillshading с юго-запада), градиенты глубины воды, топографические изолинии. Озеро в `mapCanvas` НЕ запекается. Координатная сетка рисуется поверх в `blit`.
 - **Вода горного озера (живое озеро):** отдельный offscreen-слой `lakeCanvas` поверх рельефа (не биом). `drawLake(ctx, world[, waterLevel[, waterCells]])` заливает *сейчас мокрые* клетки водой. Уровень — *текущий* (`GeoSim.Simulation.getLakeWaterLevel`, иначе статичный `world.lakeLevel`); глубина = уровень − дно; цвет от бирюзового на мелководье до тёмно-синего на глубине; светлая 1px линия по берегу *воды* (меняется во времени); детерминированная поблёска. Слой перерисовывается каждый `blit`. Порядок: текстуры + hillshading + океанские/горные градиенты → изолинии → слой воды → координатная сетка → облака/дождь → фильтр. Статичная чаша (`world.lakeBasin`) отделена от текущей воды.
-- **Кадровый рендер (`blit`):** Копирует `mapCanvas` на основной экранный `<canvas>`, рисует слой воды озера, сетку, тени облаков, сами облака и капли дождя из `Simulation`, накладывает суточный фильтр `currentTint` через `fillRect`, а при включённой сетке поверх всего рисует золотые металлические обозначения сторон света `N` / `S` / `W` / `E` по центру сторон. При включённой опции «Высшая точка» поверх погоды и суточного фильтра рисуется красный флажок на деревянном древке с подписью высоты в метрах.
+- **Кадровый рендер (`blit`):** Копирует `mapCanvas` на основной экранный `<canvas>`, рисует слой воды озера, наземные ключи/ручейки, сетку, тени облаков, сами облака и капли дождя из `Simulation`, накладывает суточный фильтр `currentTint` через `fillRect`, а при включённой сетке поверх всего рисует золотые металлические обозначения сторон света `N` / `S` / `W` / `E` по центру сторон. При включённой опции «Высшая точка» поверх погоды и суточного фильтра рисуется красный флажок на деревянном древке с подписью высоты в метрах.
 - **Публичный API:** `init(canvasEl)`, `setWorld(world)`, `renderMap()`, `blit()`, `setTimeTint(tint)`, `setGridVisible(bool)`, `setPeakVisible(bool)`, `drawMoon(canvasEl, phase)`, `drawLake(ctx, world[, waterLevel[, waterCells]])`.
 
 ### 3.7. `GeoSim.Loader` (`js/loader.js`)
@@ -134,7 +146,7 @@ GeoSim/
 - Управляет переходами экранов (`.screen.active`: `menu` → `loading` → `game`).
 - Поддерживает основной RAF-цикл: обновление `Time` и `Simulation`, перерисовку сцены (`~30 FPS` / `33 мс` для экономии батареи и снижения нагрева CPU), обновление DOM-виджета времени (`10 Гц` / `100 мс`) и перерисовку диска Луны строго при смене `lunarDay`.
 - Переводит экранные координаты курсора в географическую систему сетки с центром `(0, 0)` (`+X` на восток, `+Y` на север) для инспектора клеток.
-- Инспектор клетки: живое озеро — статичная чаша отделена от текущей воды. Для *сейчас мокрой* клетки «Высота» = *текущий* уровень воды `Simulation.getLakeWaterLevelMeters`, «Глубина» = *текущая* `Simulation.getLakeWaterDepthMeters`; сухой берег чаши и суша — «Глубина» = `—`, «Высота» = `world.getElevationMeters`.
+- Инспектор клетки: живое озеро — статичная чаша отделена от текущей воды. Для *сейчас мокрой* клетки «Высота» = *текущий* уровень воды `Simulation.getLakeWaterLevelMeters`, «Глубина» = *текущая* `Simulation.getLakeWaterDepthMeters`; сухой берег чаши и суша — «Глубина» = `—`, «Высота» = `world.getElevationMeters`. «Источник» показывает ключ в клетке (`подземный ключ (дно озера)` или наземный ключ по биому, с пометкой пересыхания).
 
 ---
 

@@ -10,11 +10,12 @@
 | Seed, ГПСЧ, шум, fbm | `js/rng.js` | §3.1 |
 | Рельеф, биомы, берег, `world.peak` | `js/world.js` | §3.2 |
 | Чаша горного озера, `lakeBasin`, `lakeLevel`, `lakeSpillPoint` | `js/lake.js` | §3.3 |
-| Температура, бриз, облака, дождь, испарение | `js/simulation.js` | §3.4 |
+| Подземные воды, аквиферы, ключи, ручейки | `js/hydrology.js` | §3.3a |
+| Температура, бриз, облака, дождь, испарение, грунтовые воды | `js/simulation.js` | §3.4 |
 | Часы, календарь, фазы Луны, суточный tint | `js/time.js` | §3.5 |
 | Текстуры, hillshading, блит, диск Луны | `js/renderer.js` | §3.6 |
 | Вода горного озера, `Renderer.drawLake`, динамический слой `lakeCanvas` | `js/renderer.js` | §3.6 |
-| Живое озеро: текущая вода, дождь/испарение, `Simulation.getLakeState`/`isLakeWater`, температура озера | `js/simulation.js` | §3.4 |
+| Живое озеро: текущая вода, дождь/испарение, ключи, `Simulation.getLakeState`/`isLakeWater`/`getAquifersState`, температура озера | `js/simulation.js` | §3.4 |
 | Живое озеро: чистые функции уровня/объёма `GeoSim.Lake.volumeFromLevel`/`levelFromVolume`/`waterCellsAtLevel` | `js/lake.js` | §3.3 |
 | Экран загрузки | `js/loader.js` | §3.7 |
 | Экраны, RAF-цикл, ввод, HUD, инспектор | `js/main.js` | §3.8 |
@@ -41,4 +42,4 @@
 - `seaLevel = 0.30`; вода — `0 м`, суша — `1..1200 м`; пороги биомов `0.22 / 0.30 / 0.36 / 0.55 / 0.72`.
 - `lakeLevel` всегда ниже `lakeSpillPoint.elevation`; `peak` и `lakeCenter` — разные точки.
 - Совместимость с `file://`: без ES-модулей, CDN и внешних ассетов.
-- Порядок скриптов: rng → world → lake → simulation → time → renderer → loader → main.
+- Порядок скриптов: rng → world → lake → hydrology → simulation → time → renderer → loader → main.
