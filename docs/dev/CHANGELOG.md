@@ -3,6 +3,17 @@
 Новые версии сверху. Только дописывание: правки старых записей не делаются.
 Планы на будущее — в [Roadmap.md](Roadmap.md).
 
+### [v0.7.0] — Живое озеро (Plan B «Живое озеро»)
+- **Разделено:** статичная чаша отделена от текущей воды. Статика в `world` не меняется (`lakeBasin`, `lakeDepth`, `lakeLevel`, `lakeSpillPoint`, `lakePlacement`); текущая вода — отдельный динамический слой в `GeoSim.Simulation`. Озеро не биом; реки нет.
+- **Добавлено (Simulation):** живое озеро. Дождь из существующей модели облаков/дождя (выпавшая `cloud.moisture`, туча над чашей) наполняет объём (`LAKE_RAIN_SCALE`); испарение уменьшает (`LAKE_EVAP_RATE` на мокрую клетку). Уровень `waterLevel` и мокрые клетки `lakeWaterCells` считаются из объёма; берег меняется во времени. Пауза останавливает динамику; шаг — тот же `effDt = dt·speedMul`, `maxStep`, скорости `1x–256x`; уровень зажат `[мин. дно чаши, точка перелива)`, объём `[0, ёмкость]`, без NaN.
+- **Публичный API (Simulation):** `getLakeWaterLevel`, `getLakeWaterLevelMeters`, `getLakeWaterVolume`, `getLakeWaterCells`, `getLakeWaterCellCount`, `getLakeWaterDepth`, `getLakeWaterDepthMeters`, `isLakeWater`, `getLakeState`, `LAKE_EVAP_RATE`, `LAKE_RAIN_SCALE`. `reset()` возвращает стартовую воду.
+- **Добавлено (Lake):** чистые функции над статичной чашей `basinCellsOf`, `basinBottomsOf`, `minBottomOf`, `spillLimitOf`, `volumeFromLevel`, `levelFromVolume`, `capacityOf`, `isWaterAtLevel`, `depthAtLevel`, `waterCellsAtLevel`, `levelToMeters`.
+- **Изменено (Renderer):** озеро рисуется отдельным offscreen-слоем `lakeCanvas` поверх рельефа; `drawLake(ctx, world[, waterLevel[, waterCells]])` заливает *сейчас мокрые* клетки, глубина от текущего уровня, линия берега по краю воды (берег «дышит»); сетка поверх воды. Порядок: текстуры → изолинии → рельеф → слой воды → сетка → облака/дождь → фильтр.
+- **Изменено (температура):** `getTemperature` считает озерной только *сейчас мокрую* клетку (`Simulation.isLakeWater`); высота воды — *текущий* уровень; сухая часть чаши — суша.
+- **Изменено (инспектор):** «Высота»/«Глубина» по *текущей* воде (`Simulation`), не по статичной `world.lakeDepth`; сухой берег — `—`; вода обновляется вживую.
+- **Проверено:** `node --check`; браузерный smoke (headless Chrome + CDP, `file://`), консоль чистая; seeds `15–200`: инварианты чаши + динамики, пауза, скорости `1x–256x`, без NaN.
+- **Документация:** `TDD`, `Roadmap` (шаг 2b), `STATE`, `MAP`, `docs/memory`.
+
 ### [v0.6.0] — Видимая вода в горном озере
 - **Добавлено:** `Renderer.drawLake` — статичное озеро в чаше на `world.lakeLevel`. Клетки `world.lakeBasin` залиты водой: цвет от бирюзового на мелководье до тёмно-синего на глубине по нормированному `world.lakeDepth`, светлая 1px линия берега, детерминированная поблёска. Порядок слоёв: изолинии → вода → сетка → погода → суточный фильтр.
 - **Добавлено:** инспектор клетки озера: «Высота» = `world.lakeLevelMeters` (поверхность воды), «Глубина» = `world.getLakeDepthMeters`.

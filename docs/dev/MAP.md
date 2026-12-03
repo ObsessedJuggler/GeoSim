@@ -13,7 +13,9 @@
 | Температура, бриз, облака, дождь, испарение | `js/simulation.js` | §3.4 |
 | Часы, календарь, фазы Луны, суточный tint | `js/time.js` | §3.5 |
 | Текстуры, hillshading, блит, диск Луны | `js/renderer.js` | §3.6 |
-| Вода горного озера, `Renderer.drawLake` | `js/renderer.js` | §3.6 |
+| Вода горного озера, `Renderer.drawLake`, динамический слой `lakeCanvas` | `js/renderer.js` | §3.6 |
+| Живое озеро: текущая вода, дождь/испарение, `Simulation.getLakeState`/`isLakeWater`, температура озера | `js/simulation.js` | §3.4 |
+| Живое озеро: чистые функции уровня/объёма `GeoSim.Lake.volumeFromLevel`/`levelFromVolume`/`waterCellsAtLevel` | `js/lake.js` | §3.3 |
 | Экран загрузки | `js/loader.js` | §3.7 |
 | Экраны, RAF-цикл, ввод, HUD, инспектор | `js/main.js` | §3.8 |
 | Цвета, шрифты, рамки интерфейса | `css/style.css` | §2 |
