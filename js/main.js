@@ -77,12 +77,15 @@ window.GeoSim = window.GeoSim || {};
     const dispY = cyOff - gy;
 
     const elevM = world.getElevationMeters(gx, gy);
+    const inLake = world.isLakeBasin(gx, gy);
+    const depthM = inLake ? world.getLakeDepthMeters(gx, gy) : 0;
     const temp  = GeoSim.Simulation && GeoSim.Simulation.getTemperature
                 ? GeoSim.Simulation.getTemperature(gx, gy)
                 : null;
 
     document.getElementById('inspXY').textContent    = '(' + fmtCoord(dispX) + ', ' + fmtCoord(dispY) + ')';
     document.getElementById('inspElev').textContent  = elevM + ' м';
+    document.getElementById('inspDepth').textContent = inLake ? depthM + ' м' : '—';
     document.getElementById('inspBiome').textContent = world.getBiomeLabel(gx, gy);
     document.getElementById('inspTemp').textContent  = temp == null ? '—' : fmtTemp(temp);
     document.getElementById('inspector').classList.remove('hidden');
