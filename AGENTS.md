@@ -13,6 +13,7 @@ GeoSim — процедурный 2D-симулятор острова, клим
 ## Модули (js/)
 - `rng.js` — GeoSim.RNG: FNV-1a, Mulberry32, Simplex Noise, fbm.
 - `world.js` — GeoSim.World: сетка 120×120, высоты, биомы, чаша озера и её данные.
+- `lake.js` — GeoSim.Lake: чаша горного озера на склоне (поиск площадки, вырезание, уровень, точка перелива).
 - `simulation.js` — GeoSim.Simulation: температура, бриз, облака, дождь.
 - `time.js` — GeoSim.Time: часы, календарь, фазы Луны, суточный tint.
 - `renderer.js` — GeoSim.Renderer: текстуры, hillshading, блит, диск Луны.
@@ -24,7 +25,7 @@ GeoSim — процедурный 2D-симулятор острова, клим
 - `docs/dev/MAP.md` — карта «вопрос → файл и раздел», если нужно найти код.
 - `docs/dev/GDD.md` — геймдизайн: концепция, биомы, время, климат.
 - `docs/dev/TDD.md` — архитектура, модули и публичные API.
-- `docs/dev/Roadmap.md` — этапы (v0.5.1).
+- `docs/dev/Roadmap.md` — этапы (v0.5.2).
 - `docs/dev/CHANGELOG.md` — история версий, только дописывается.
 - `docs/dev/CONVENTIONS.md` — стиль кода и правила Git.
 - `docs/memory/Bugs.md`, `Decisions.md`, `Gotchas.md` — журналы проекта.
@@ -50,7 +51,7 @@ GeoSim — процедурный 2D-симулятор острова, клим
 ## Правила
 - Совместимость с `file://`: никаких ES-модулей (`import`/`export`), CDN и внешних ассетов.
 - Каждый JS-файл — IIFE, экспорт только в `window.GeoSim.<Module>`.
-- Порядок скриптов в `index.html` критичен: rng → world → simulation → time → renderer → loader → main.
+- Порядок скриптов в `index.html` критичен: rng → world → lake → simulation → time → renderer → loader → main.
 - Тяжёлое (шум, hillshading) — только при генерации мира; в RAF — дешёвые операции.
 - Интерфейс и документация — на русском; стиль строгий, без скруглений.
 - Секреты и личные данные в репозиторий не попадают.
