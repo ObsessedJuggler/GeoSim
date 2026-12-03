@@ -1,7 +1,8 @@
 /**
  * js/renderer.js
  * Рендер карты (один раз в mapCanvas) + динамические слои погоды в blit():
- *   тени облаков (смещены на СВ) → облака → капли дождя → суточный фильтр.
+ *   тени облаков (смещены на СВ) → облака → капли дождя → суточный фильтр
+ *   → обозначения сторон света N/S/W/E (при включённой сетке).
  * Порядок важен: фильтр накладывается последним, чтобы тучи темнели вместе с миром.
  *
  * Дождевые тучи — плотные и свинцово-тёмные; обычные — светлые и воздушные.
@@ -319,6 +320,52 @@ window.GeoSim = window.GeoSim || {};
     ctx.restore();
   }
 
+  /**
+   * Обозначения сторон света по центру каждой стороны карты:
+   * N — сверху, S — снизу, W — слева, E — справа.
+   * Буквы золотые с металлическим градиентом и тёмным контуром (как на компасе).
+   * Рисуются поверх погоды и суточного фильтра, но только при включённой сетке.
+   */
+  function drawCardinals() {
+    if (!ctx || !canvas) return;
+    const size = canvas.width;
+    const font = Math.round(size * 0.03);
+    const pad = Math.round(size * 0.022) + Math.round(font / 2);
+    const cx = size / 2;
+    const cy = size / 2;
+    const half = font * 0.65;
+
+    ctx.save();
+    ctx.font = '600 ' + font + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Ubuntu, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = Math.max(1, Math.round(font * 0.07));
+    ctx.strokeStyle = 'rgba(58, 40, 10, 0.75)';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+    ctx.shadowBlur = Math.max(2, Math.round(size * 0.007));
+
+    function drawLetter(text, x, y) {
+      // Светлый блик сверху → золото → тёмная бронза снизу: эффект металла.
+      const grad = ctx.createLinearGradient(0, y - half, 0, y + half);
+      grad.addColorStop(0.00, '#fff4c2');
+      grad.addColorStop(0.28, '#f2d878');
+      grad.addColorStop(0.50, '#d4af37');
+      grad.addColorStop(0.62, '#b8860b');
+      grad.addColorStop(0.84, '#8a6216');
+      grad.addColorStop(1.00, '#6b4a0e');
+      ctx.strokeText(text, x, y);
+      ctx.fillStyle = grad;
+      ctx.fillText(text, x, y);
+    }
+
+    drawLetter('N', cx, pad);
+    drawLetter('S', cx, size - pad);
+    drawLetter('W', pad, cy);
+    drawLetter('E', size - pad, cy);
+    ctx.restore();
+  }
+
   // ---------- Динамические слои погоды ----------
 
   function getWeatherData() {
@@ -527,6 +574,8 @@ window.GeoSim = window.GeoSim || {};
       ctx.fillStyle = `rgba(${currentTint.r}, ${currentTint.g}, ${currentTint.b}, ${currentTint.a})`;
       ctx.fillRect(0, 0, canvas.width, canvas.height);
     }
+
+    if (showGrid) drawCardinals();
   }
 
   function setGridVisible(v) {
