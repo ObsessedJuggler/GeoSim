@@ -1,0 +1,16 @@
+# ОС
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Редакторы
+*.swp
+*~
+
+# Логи и временные файлы
+*.log
+*.tmp
+
+# Личные материалы (не для репозитория)
+/Screenshots/
+/feedback/
