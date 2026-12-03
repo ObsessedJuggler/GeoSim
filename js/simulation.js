@@ -41,6 +41,17 @@ window.GeoSim = window.GeoSim || {};
   const MAX_SIM_STEP      = 0.15;  // сек — клампим, чтобы на 256x не телепортировались
   const CLOUD_MAX_LIFE    = 90;    // сек без дождя → естественное старение
 
+  // ---------- Живое озеро (динамический слой поверх статичной чаши) ----------
+  // Статичная чаша живёт в world (lakeBasin/lakeDepth/lakeLevel/lakeSpillPoint).
+  // Текущая вода — отдельное состояние здесь: объём `lakeVolume`, уровень
+  // `lakeWaterLevel`, мокрые клетки `lakeWaterCells`. Озеро не биом; реки нет.
+  //   дождь (из модели облаков над чашей) наполняет, испарение уменьшает;
+  //   пауза останавливает; шаг — тот же effDt (1x–256x, maxStep);
+  //   уровень зажат [мин. дно чаши, точка перелива]; объём [0, ёмкость].
+  const LAKE_EVAP_RATE   = 0.0012;  // испарение: объём / мокрая клетка / сек (effDt)
+  const LAKE_RAIN_SCALE  = 4;       // вклад дождя: доля выпавшей влаги → объём воды
+  const LAKE_LEVEL_EPS   = 1e-6;    // запас: текущий уровень строго ниже точки перелива
+
   // ---------- Состояние ----------
 
   let world            = null;
@@ -48,6 +59,19 @@ window.GeoSim = window.GeoSim || {};
   let raindrops        = [];
   let spawnAccumulator = 0;
   let oceanCellsCache  = null;  // массив {x, y} водных клеток
+
+  // Живое озеро — текущая вода (статичная чаша — в world):
+  let lakeBasinCells   = [];    // [{x, y, index}] клетки чаши (статично)
+  let lakeBasinBottoms = [];    // дна чаши по возрастанию (статично)
+  let lakeMinBottom    = 0;     // глубочайшее дно чаши
+  let lakeSpillLimit   = Infinity;  // raw-высота точки перелива
+  let lakeCapacity     = 0;     // максимальный объём (уровень = перелив)
+  let lakeInitialLevel = 0;     // world.lakeLevel на старте
+  let lakeInitialVol   = 0;     // объём на старте
+  let lakeVolume       = 0;     // ТЕКУЩИЙ объём воды (состояние, не меняем world)
+  let lakeWaterLevel   = 0;     // ТЕКУЩИЙ уровень воды raw
+  let lakeWaterCells   = [];    // мокрые клетки [{x, y, index}]
+  let lakeWaterSet     = new Set();  // индексы мокрых клеток
 
   // ---------- Утилиты ----------
 
@@ -91,10 +115,11 @@ window.GeoSim = window.GeoSim || {};
     const diurnalPhase = 0.5 + 0.5 * diurnalCos;   // 1 в 15:00, 0 в 03:00
     let temp = 20 + 6 * diurnalCos;
 
-    // 2. Высота. Для озера — поверхность воды, не сухое дно.
-    const isLake = world.isLakeBasin(x, y);
+    // 2. Высота. Для озера — ТЕКУЩАЯ поверхность воды, не сухое дно.
+    //    Считается озером только сейчас мокрая клетка (берег меняется во времени).
+    const isLake = isCurrentWaterCell(x, y);
     let elevM = world.getElevationMeters(x, y);
-    if (isLake) elevM = world.lakeLevelMeters;
+    if (isLake) elevM = getLakeWaterLevelMeters();
     temp -= elevM * 0.008;
 
     // 3. Биом. Клетки озера считаются водой по теплоёмкости.
@@ -123,6 +148,115 @@ window.GeoSim = window.GeoSim || {};
     const own = world.getElevation(gx, gy);
     const sw  = world.getElevation(gx - 1, gy + 1);
     return (sw - own) > 0.03;
+  }
+
+  // ---------- Живое озеро ----------
+
+  function lakeModule() { return GeoSim.Lake || null; }
+
+  /** Сейчас клетка под водой (статичная чаша + текущий уровень). */
+  function isCurrentWaterCell(x, y) {
+    if (!world || !world.lakeBasin) return false;
+    const X = clamp(Math.floor(x), 0, world.width - 1);
+    const Y = clamp(Math.floor(y), 0, world.height - 1);
+    return lakeWaterSet.has(Y * world.width + X);
+  }
+
+  /** Текущий уровень воды в метрах над уровнем моря. */
+  function getLakeWaterLevelMeters() {
+    if (!world) return 0;
+    const Lake = lakeModule();
+    if (Lake && typeof Lake.levelToMeters === 'function') return Lake.levelToMeters(world, lakeWaterLevel);
+    return world.lakeLevelMeters || 0;
+  }
+
+  /** Текущая глубина воды в клетке, метры; 0 — если клетка сухая. */
+  function getLakeWaterDepthMeters(gx, gy) {
+    if (!world || !isCurrentWaterCell(gx, gy)) return 0;
+    const i = clamp(Math.floor(gy), 0, world.height - 1) * world.width + clamp(Math.floor(gx), 0, world.width - 1);
+    const span = (world.peakElevation - (world.seaLevel || 0.30)) || 1;
+    const MOUNTAIN = (GeoSim.World && GeoSim.World.MOUNTAIN_HEIGHT_M) || 1200;
+    const BASE = (GeoSim.World && GeoSim.World.BASE_HEIGHT_M) || 1;
+    const raw = Math.max(0, lakeWaterLevel - world.elevation[i]);
+    return Math.round((raw / span) * (MOUNTAIN - BASE));
+  }
+
+  /** Пересчитать уровень/мокрые клетки из текущего объёма. */
+  function recomputeLake() {
+    const Lake = lakeModule();
+    if (!world || !Lake || lakeBasinCells.length === 0) {
+      lakeWaterLevel = lakeInitialLevel;
+      lakeWaterCells = [];
+      lakeWaterSet = new Set();
+      return;
+    }
+    const cap = lakeCapacity;
+    if (!isFinite(lakeVolume) || lakeVolume < 0) lakeVolume = 0;
+    if (isFinite(cap) && lakeVolume > cap) lakeVolume = cap;
+    lakeWaterLevel = Lake.levelFromVolume(world, lakeVolume, lakeSpillLimit, lakeBasinBottoms);
+    lakeWaterCells = Lake.waterCellsAtLevel(world, lakeWaterLevel);
+    lakeWaterSet = new Set();
+    for (let k = 0; k < lakeWaterCells.length; k++) lakeWaterSet.add(lakeWaterCells[k].index);
+  }
+
+  /** Изменить объём воды (дождь +, испарение −), с зажимом. */
+  function addLakeVolume(delta) {
+    if (!isFinite(delta) || delta === 0) return;
+    lakeVolume += delta;
+    recomputeLake();
+  }
+
+  /** Строит статичную чашу и задаёт стартовую текущую воду. */
+  function initLake(w) {
+    const Lake = lakeModule();
+    lakeBasinCells = [];
+    lakeBasinBottoms = [];
+    lakeMinBottom = 0;
+    lakeSpillLimit = Infinity;
+    lakeCapacity = 0;
+    lakeInitialLevel = (w && typeof w.lakeLevel === 'number') ? w.lakeLevel : 0;
+    lakeInitialVol = 0;
+    lakeVolume = 0;
+    lakeWaterLevel = lakeInitialLevel;
+    lakeWaterCells = [];
+    lakeWaterSet = new Set();
+    if (!w || !Lake || !w.lakeBasin) return;
+
+    lakeBasinCells = Lake.basinCellsOf(w);
+    lakeBasinBottoms = Lake.basinBottomsOf(w);
+    lakeMinBottom = Lake.minBottomOf(w, lakeBasinBottoms);
+    lakeSpillLimit = Lake.spillLimitOf(w);
+    lakeInitialLevel = (typeof w.lakeLevel === 'number') ? w.lakeLevel : lakeMinBottom;
+    // Ёмкость считаем чуть НИЖЕ перелива, чтобы текущий уровень был строго < spill.
+    const spillCap = isFinite(lakeSpillLimit) ? (lakeSpillLimit - LAKE_LEVEL_EPS) : lakeSpillLimit;
+    lakeCapacity = Lake.volumeFromLevel(w, spillCap, lakeBasinBottoms);
+    lakeInitialVol = Lake.volumeFromLevel(w, lakeInitialLevel, lakeBasinBottoms);
+    lakeVolume = lakeInitialVol;
+    recomputeLake();
+  }
+
+  /** Туча над чашей (центр в пределах радиуса от клетки чаши)? */
+  function cloudOverLake(cloud) {
+    if (!cloud || lakeBasinCells.length === 0) return false;
+    const r = (cloud.radius || 0) + 0.5;
+    const r2 = r * r;
+    for (let i = 0; i < lakeBasinCells.length; i++) {
+      const c = lakeBasinCells[i];
+      const dx = c.x + 0.5 - cloud.x;
+      const dy = c.y + 0.5 - cloud.y;
+      if (dx * dx + dy * dy <= r2) return true;
+    }
+    return false;
+  }
+
+  /** Шаг живого озера: дождь (накоплено lakeRain) наполняет, испарение уменьшает. */
+  function updateLake(lakeDt, lakeRain) {
+    if (lakeBasinCells.length === 0) return;
+    let delta = 0;
+    if (isFinite(lakeRain) && lakeRain > 0) delta += lakeRain * LAKE_RAIN_SCALE;
+    const wet = lakeWaterCells.length;
+    if (wet > 0 && lakeDt > 0) delta -= LAKE_EVAP_RATE * wet * lakeDt;
+    if (delta !== 0) addLakeVolume(delta);
   }
 
   // ---------- Облака ----------
@@ -245,12 +379,16 @@ window.GeoSim = window.GeoSim || {};
     raindrops = [];
     spawnAccumulator = 0;
     oceanCellsCache = null;
+    initLake(w);
   }
 
   function reset() {
     clouds = [];
     raindrops = [];
     spawnAccumulator = 0;
+    // Живое озеро — вернуть стартовую текущую воду (статичная чаша не менялась).
+    lakeVolume = lakeInitialVol;
+    recomputeLake();
   }
 
   /**
@@ -290,6 +428,7 @@ window.GeoSim = window.GeoSim || {};
     resolveCollisions();
 
     // 4. Конденсация / дождь / естественное старение
+    let lakeRain = 0;   // влага, выпавшая над чашей озера за шаг (для живого озера)
     for (let i = 0; i < clouds.length; i++) {
       const cloud = clouds[i];
       if (cloud.dying) continue;
@@ -300,7 +439,10 @@ window.GeoSim = window.GeoSim || {};
       if (condense > 0 && cloud.moisture > 0) {
         cloud.raining = true;
         const intensity = Math.min(1, condense * 0.12);
+        const beforeMoisture = cloud.moisture;
         cloud.moisture = Math.max(0, cloud.moisture - intensity * effDt * 0.3);
+        const dMoisture = beforeMoisture - cloud.moisture;
+        if (dMoisture > 0 && cloudOverLake(cloud)) lakeRain += dMoisture;
 
         const dropsPerSec = 10 + 30 * intensity;
         const expected    = dropsPerSec * effDt;
@@ -321,10 +463,53 @@ window.GeoSim = window.GeoSim || {};
 
     // 6. Капли
     updateRaindrops(effDt);
+
+    // 7. Живое озеро: дождь наполняет, испарение уменьшает (пауза уже отсечена).
+    updateLake(effDt, lakeRain);
   }
 
   function getClouds()    { return clouds; }
   function getRaindrops() { return raindrops; }
+
+  // ---------- Живое озеро: публичное чтение текущей воды ----------
+  // Статичная чаша (world.lakeBasin/lakeDepth/lakeLevel/lakeSpillPoint) не меняется;
+  // текущая вода — отдельный динамический слой ниже.
+
+  function getLakeWaterLevel() { return lakeWaterLevel; }            // raw текущий уровень
+  function getLakeWaterVolume() { return lakeVolume; }               // текущий объём (клетки²)
+  function getLakeWaterCells() { return lakeWaterCells; }            // мокрые клетки
+  function getLakeWaterCellCount() { return lakeWaterCells.length; }
+  function isLakeWater(gx, gy) { return isCurrentWaterCell(gx, gy); }
+
+  /** Текущая глубина воды в клетке raw; 0 — если сухо. */
+  function getLakeWaterDepth(gx, gy) {
+    if (!world || !isCurrentWaterCell(gx, gy)) return 0;
+    const i = clamp(Math.floor(gy), 0, world.height - 1) * world.width + clamp(Math.floor(gx), 0, world.width - 1);
+    return Math.max(0, lakeWaterLevel - world.elevation[i]);
+  }
+
+  /** Снимок состояния живого озера: статика чаши отдельно от текущей воды. */
+  function getLakeState() {
+    const Lake = lakeModule();
+    const spill = (world && world.lakeSpillPoint) ? world.lakeSpillPoint : null;
+    return {
+      // статичная чаша (неизменна):
+      basinCellCount: lakeBasinCells.length,
+      minBottom: lakeMinBottom,
+      initialLevel: lakeInitialLevel,
+      initialVolume: lakeInitialVol,
+      initialLevelMeters: (world && Lake) ? Lake.levelToMeters(world, lakeInitialLevel) : 0,
+      spillPoint: spill ? { x: spill.x, y: spill.y, elevation: spill.elevation } : null,
+      spillLimit: lakeSpillLimit,
+      capacity: lakeCapacity,
+      // текущая вода (динамически):
+      waterLevel: lakeWaterLevel,
+      waterLevelMeters: getLakeWaterLevelMeters(),
+      volume: lakeVolume,
+      waterCellCount: lakeWaterCells.length,
+      belowSpill: lakeWaterLevel < lakeSpillLimit
+    };
+  }
 
   GeoSim.Simulation = {
     init:            init,
@@ -332,6 +517,19 @@ window.GeoSim = window.GeoSim || {};
     update:          update,
     getTemperature:  getTemperature,
     getClouds:       getClouds,
-    getRaindrops:    getRaindrops
+    getRaindrops:    getRaindrops,
+    // Живое озеро:
+    getLakeWaterLevel:      getLakeWaterLevel,
+    getLakeWaterLevelMeters: getLakeWaterLevelMeters,
+    getLakeWaterVolume:     getLakeWaterVolume,
+    getLakeWaterCells:      getLakeWaterCells,
+    getLakeWaterCellCount:  getLakeWaterCellCount,
+    getLakeWaterDepth:      getLakeWaterDepth,
+    getLakeWaterDepthMeters: getLakeWaterDepthMeters,
+    isLakeWater:            isLakeWater,
+    getLakeState:           getLakeState,
+    // Константы модели живого озера (для доков/проверок):
+    LAKE_EVAP_RATE:  LAKE_EVAP_RATE,
+    LAKE_RAIN_SCALE: LAKE_RAIN_SCALE
   };
 })(window.GeoSim);

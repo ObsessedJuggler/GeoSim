@@ -76,17 +76,26 @@ window.GeoSim = window.GeoSim || {};
     const dispX = gx - cxOff;
     const dispY = cyOff - gy;
 
-    const inLake = world.isLakeBasin(gx, gy);
-    // Для клетки озера «высота» — уровень водной поверхности, не сухое дно.
-    const elevM = inLake ? world.lakeLevelMeters : world.getElevationMeters(gx, gy);
-    const depthM = inLake ? world.getLakeDepthMeters(gx, gy) : 0;
-    const temp  = GeoSim.Simulation && GeoSim.Simulation.getTemperature
-                ? GeoSim.Simulation.getTemperature(gx, gy)
-                : null;
+    // Живое озеро: статичная чаша отделена от ТЕКУЩЕЙ воды.
+    // inBasin — клетка в статичной чаше; wet — сейчас под водой.
+    const sim = GeoSim.Simulation;
+    const inBasin = world.isLakeBasin(gx, gy);
+    const wet = (sim && typeof sim.isLakeWater === 'function')
+              ? sim.isLakeWater(gx, gy)
+              : inBasin;
+    // Для мокрой клетки «высота» — ТЕКУЩИЙ уровень воды, не сухое дно.
+    const waterLevelM = (sim && typeof sim.getLakeWaterLevelMeters === 'function')
+                      ? sim.getLakeWaterLevelMeters()
+                      : world.lakeLevelMeters;
+    const elevM = wet ? waterLevelM : world.getElevationMeters(gx, gy);
+    const depthM = (wet && sim && typeof sim.getLakeWaterDepthMeters === 'function')
+                 ? sim.getLakeWaterDepthMeters(gx, gy)
+                 : 0;
+    const temp  = sim && sim.getTemperature ? sim.getTemperature(gx, gy) : null;
 
     document.getElementById('inspXY').textContent    = '(' + fmtCoord(dispX) + ', ' + fmtCoord(dispY) + ')';
     document.getElementById('inspElev').textContent  = elevM + ' м';
-    document.getElementById('inspDepth').textContent = inLake ? depthM + ' м' : '—';
+    document.getElementById('inspDepth').textContent = wet ? depthM + ' м' : '—';
     document.getElementById('inspBiome').textContent = world.getBiomeLabel(gx, gy);
     document.getElementById('inspTemp').textContent  = temp == null ? '—' : fmtTemp(temp);
     document.getElementById('inspector').classList.remove('hidden');

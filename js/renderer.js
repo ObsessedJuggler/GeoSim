@@ -22,6 +22,8 @@ window.GeoSim = window.GeoSim || {};
   let ctx       = null;
   let mapCanvas = null;
   let mapCtx    = null;
+  let lakeCanvas = null;   // отдельный динамический слой воды озера
+  let lakeCtx    = null;
   let textures  = null;
   let currentWorld = null;
   let showGrid  = true;
@@ -257,9 +259,8 @@ window.GeoSim = window.GeoSim || {};
 
     // Изолинии рельефа под водой не рисуем; вода заливается отдельным слоем.
     if (showGrid) drawContours(ctx, world);
-    drawLake(ctx, world);
-    // Сетка остаётся поверх воды, как и на суше.
-    if (showGrid) drawGrid(ctx, world);
+    // Озеро — ОТДЕЛЬНЫЙ динамический слой (lakeCanvas), не часть рельефа.
+    // Сетка рисуется поверх всего в blit(), как и на суше.
   }
 
   // ---------- Вода горного озера ----------
@@ -271,71 +272,111 @@ window.GeoSim = window.GeoSim || {};
   const LAKE_GLINT   = 'rgba(228, 248, 255, 0.22)';  // тихая поблёска воды
 
   /**
-   * Заливает клетки горного озера водой.
-   * Статичное озеро: уровень = world.lakeLevel, глубина = world.lakeDepth.
-   * Цвет от бирюзового на мелководье до тёмно-синего на глубине,
-   * светлая линия по берегу. Отдельный слой, не биом.
+   * Заливает водой СЕЙЧАС мокрые клетки горного озера (живое озеро).
+   * Статичная чаша (world.lakeBasin/lakeDepth) отделена от текущей воды:
+   *   waterLevel — текущий уровень воды (raw); по умолчанию — из GeoSim.Simulation,
+   *                иначе статичный world.lakeLevel;
+   *   waterCells — текущие мокрые клетки `{x, y, index}`; по умолчанию считаются
+   *                из waterLevel (дно строго ниже уровня).
+   * Глубина = waterLevel − дно; цвет от бирюзового на мелководье до тёмно-синего
+   * на глубине; светлая линия по берегу ВОДЫ (берег меняется во времени).
+   * Отдельный слой, не биом. Сухая клетка чаши (берег) не заливается.
    */
-  function drawLake(ctx, world) {
+  function drawLake(ctx, world, waterLevel, waterCells) {
     const W = world.width, H = world.height;
     const basin = world.lakeBasin;
-    const depth = world.lakeDepth;
-    if (!basin || !depth || basin.length !== W * H) return;
+    const elev = world.elevation;
+    if (!basin || !elev || basin.length !== W * H) return;
 
-    // Нормировка глубины для цвета: самая глубокая клетка этого озера.
-    let maxDepth = 0;
-    for (let i = 0; i < basin.length; i++) {
-      if (basin[i] && depth[i] > maxDepth) maxDepth = depth[i];
+    const level = (typeof waterLevel === 'number' && isFinite(waterLevel))
+      ? waterLevel
+      : currentLakeWaterLevel(world);
+
+    // Текущие мокрые клетки.
+    let cells = waterCells;
+    if (!cells) {
+      cells = (GeoSim.Lake && typeof GeoSim.Lake.waterCellsAtLevel === 'function')
+        ? GeoSim.Lake.waterCellsAtLevel(world, level)
+        : [];
     }
-    if (maxDepth <= 0) return;
+    if (cells.length === 0) return;
+
+    // Множество мокрых клеток для береговой линии (край воды, не край чаши).
+    const wetSet = new Set();
+    for (let k = 0; k < cells.length; k++) wetSet.add(cells[k].index);
 
     function isWater(x, y) {
       if (x < 0 || y < 0 || x >= W || y >= H) return false;
-      return basin[y * W + x] === 1;
+      return wetSet.has(y * W + x);
     }
+
+    // Нормировка глубины для цвета: самая глубокая мокрая клетка сейчас.
+    let maxDepth = 0;
+    for (let k = 0; k < cells.length; k++) {
+      const d = level - elev[cells[k].index];
+      if (d > maxDepth) maxDepth = d;
+    }
+    if (maxDepth <= 0) maxDepth = 1;
 
     ctx.save();
 
     // 1. Заливка воды с градиентом глубины.
-    for (let y = 0; y < H; y++) {
-      for (let x = 0; x < W; x++) {
-        const i = y * W + x;
-        if (!basin[i]) continue;
+    for (let k = 0; k < cells.length; k++) {
+      const cell = cells[k];
+      const x = cell.x, y = cell.y, i = cell.index;
 
-        const d = clamp(depth[i] / maxDepth, 0, 1);
-        const t = d * d * (3 - 2 * d);   // smoothstep: мягче цветовой переход
-        const r = Math.round(lerp(LAKE_SHALLOW.r, LAKE_DEEP.r, t));
-        const g = Math.round(lerp(LAKE_SHALLOW.g, LAKE_DEEP.g, t));
-        const b = Math.round(lerp(LAKE_SHALLOW.b, LAKE_DEEP.b, t));
-        ctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
-        ctx.fillRect(x * CELL, y * CELL, CELL, CELL);
+      const d = clamp((level - elev[i]) / maxDepth, 0, 1);
+      const t = d * d * (3 - 2 * d);   // smoothstep: мягче цветовой переход
+      const r = Math.round(lerp(LAKE_SHALLOW.r, LAKE_DEEP.r, t));
+      const g = Math.round(lerp(LAKE_SHALLOW.g, LAKE_DEEP.g, t));
+      const b = Math.round(lerp(LAKE_SHALLOW.b, LAKE_DEEP.b, t));
+      ctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
+      ctx.fillRect(x * CELL, y * CELL, CELL, CELL);
 
-        // Тихая поблёска воды, детерминированная по клетке (не анимация).
-        const hash = (x * 374761393 + y * 668265263) % 101;
-        if (hash < 7 && t < 0.85) {
-          ctx.fillStyle = LAKE_GLINT;
-          ctx.fillRect(x * CELL + 2, y * CELL + 2, 2, 1);
-        }
+      // Тихая поблёска воды, детерминированная по клетке (не анимация).
+      const hash = (x * 374761393 + y * 668265263) % 101;
+      if (hash < 7 && t < 0.85) {
+        ctx.fillStyle = LAKE_GLINT;
+        ctx.fillRect(x * CELL + 2, y * CELL + 2, 2, 1);
       }
     }
 
     // 2. Светлая линия берега по краям воды.
     ctx.strokeStyle = LAKE_SHORE;
     ctx.lineWidth = 1;
-    for (let y = 0; y < H; y++) {
-      for (let x = 0; x < W; x++) {
-        if (!basin[y * W + x]) continue;
-        const px = x * CELL, py = y * CELL;
-        ctx.beginPath();
-        if (!isWater(x - 1, y)) { ctx.moveTo(px + 0.5, py); ctx.lineTo(px + 0.5, py + CELL); }
-        if (!isWater(x + 1, y)) { ctx.moveTo(px + CELL - 0.5, py); ctx.lineTo(px + CELL - 0.5, py + CELL); }
-        if (!isWater(x, y - 1)) { ctx.moveTo(px, py + 0.5); ctx.lineTo(px + CELL, py + 0.5); }
-        if (!isWater(x, y + 1)) { ctx.moveTo(px, py + CELL - 0.5); ctx.lineTo(px + CELL, py + CELL - 0.5); }
-        ctx.stroke();
-      }
+    for (let k = 0; k < cells.length; k++) {
+      const x = cells[k].x, y = cells[k].y;
+      const px = x * CELL, py = y * CELL;
+      ctx.beginPath();
+      if (!isWater(x - 1, y)) { ctx.moveTo(px + 0.5, py); ctx.lineTo(px + 0.5, py + CELL); }
+      if (!isWater(x + 1, y)) { ctx.moveTo(px + CELL - 0.5, py); ctx.lineTo(px + CELL - 0.5, py + CELL); }
+      if (!isWater(x, y - 1)) { ctx.moveTo(px, py + 0.5); ctx.lineTo(px + CELL, py + 0.5); }
+      if (!isWater(x, y + 1)) { ctx.moveTo(px, py + CELL - 0.5); ctx.lineTo(px + CELL, py + CELL - 0.5); }
+      ctx.stroke();
     }
 
     ctx.restore();
+  }
+
+  /** Перерисовать слой воды озера по текущему уровню (мокрые клетки меняются). */
+  function renderLakeLayer() {
+    if (!lakeCtx || !lakeCanvas || !currentWorld) return;
+    const w = lakeCanvas.width, h = lakeCanvas.height;
+    lakeCtx.clearRect(0, 0, w, h);
+    const level = currentLakeWaterLevel(currentWorld);
+    const cells = (GeoSim.Lake && typeof GeoSim.Lake.waterCellsAtLevel === 'function')
+      ? GeoSim.Lake.waterCellsAtLevel(currentWorld, level)
+      : null;
+    drawLake(lakeCtx, currentWorld, level, cells);
+  }
+
+  /** Текущий уровень воды озера: из Simulation, иначе статичный world.lakeLevel. */
+  function currentLakeWaterLevel(world) {
+    if (GeoSim.Simulation && typeof GeoSim.Simulation.getLakeWaterLevel === 'function') {
+      const v = GeoSim.Simulation.getLakeWaterLevel();
+      if (typeof v === 'number' && isFinite(v)) return v;
+    }
+    return (world && typeof world.lakeLevel === 'number') ? world.lakeLevel : 0;
   }
 
   function drawContours(ctx, world) {
@@ -714,6 +755,12 @@ window.GeoSim = window.GeoSim || {};
   function setWorld(world) {
     if (!textures) textures = buildTextures();
     currentWorld = world;
+    // Слой воды озера — отдельный offscreen-буфер того же размера.
+    const size = CELL * world.width;
+    if (!lakeCanvas) lakeCanvas = document.createElement('canvas');
+    lakeCanvas.width = size;
+    lakeCanvas.height = CELL * world.height;
+    lakeCtx = lakeCanvas.getContext('2d');
     renderMap(world);
     blit();
   }
@@ -730,6 +777,19 @@ window.GeoSim = window.GeoSim || {};
 
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(mapCanvas, 0, 0, canvas.width, canvas.height);
+
+    // Живое озеро: отдельный слой поверх рельефа, под облаками/дождём.
+    renderLakeLayer();
+    if (lakeCanvas) ctx.drawImage(lakeCanvas, 0, 0, canvas.width, canvas.height);
+
+    // Сетка остаётся поверх воды, как и на суше.
+    if (showGrid && currentWorld) {
+      const pxW = currentWorld.width * CELL, pxH = currentWorld.height * CELL;
+      ctx.save();
+      ctx.scale(canvas.width / pxW, canvas.height / pxH);
+      drawGrid(ctx, currentWorld);
+      ctx.restore();
+    }
 
     const weather = getWeatherData();
     if (weather) {

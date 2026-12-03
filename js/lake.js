@@ -575,12 +575,155 @@ window.GeoSim = window.GeoSim || {};
     };
   }
 
+  // ---------- Живое озеро: чистые функции уровня воды (без состояния) ----------
+  // Статичная чаша (lakeBasin/lakeDepth/lakeLevel) НЕ меняется. Текущая вода —
+  // отдельный слой поверх чаши: уровень `waterLevel` (raw-высота поверхности).
+  // Объём воды `volume` — сумма (waterLevel − дно) по мокрым клеткам (1 клетка = 1).
+  // Мокрая клетка чаши: дно строго ниже текущего уровня. Озеро не биом.
+
+  /** Клетки чаши `{x, y, index}` (статичный слой lakeBasin). */
+  function basinCellsOf(world) {
+    const cells = [];
+    if (!world || !world.lakeBasin) return cells;
+    const W = world.width, H = world.height;
+    const basin = world.lakeBasin;
+    const n = Math.min(basin.length, W * H);
+    for (let i = 0; i < n; i++) {
+      if (basin[i]) cells.push({ x: i % W, y: (i / W) | 0, index: i });
+    }
+    return cells;
+  }
+
+  /** Дна клеток чаши по возрастанию. */
+  function basinBottomsOf(world) {
+    const bottoms = [];
+    if (!world || !world.lakeBasin || !world.elevation) return bottoms;
+    const basin = world.lakeBasin;
+    const elev = world.elevation;
+    const n = Math.min(basin.length, elev.length);
+    for (let i = 0; i < n; i++) {
+      if (basin[i]) bottoms.push(elev[i]);
+    }
+    bottoms.sort(function (a, b) { return a - b; });
+    return bottoms;
+  }
+
+  /** Минимальное дно чаши (глубочайшая клетка). */
+  function minBottomOf(world, bottoms) {
+    const list = bottoms || basinBottomsOf(world);
+    return list.length ? list[0] : 0;
+  }
+
+  /** Верхний предел уровня: raw-высота точки перелива. */
+  function spillLimitOf(world) {
+    if (world && world.lakeSpillPoint && typeof world.lakeSpillPoint.elevation === 'number') {
+      return world.lakeSpillPoint.elevation;
+    }
+    return Infinity;
+  }
+
+  /** Объём воды при уровне `level`: Σ (level − дно) по мокрым клеткам. */
+  function volumeFromLevel(world, level, bottoms) {
+    const list = bottoms || basinBottomsOf(world);
+    let volume = 0;
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      if (b < level) volume += level - b;
+      else break;   // список по возрастанию
+    }
+    return volume;
+  }
+
+  /**
+   * Уровень воды по объёму (обратная к volumeFromLevel).
+   * `maxLevel` — верхний зажим (точка перелива); при переполнении — `maxLevel`.
+   * При нулевом объёме — минимальное дно чаши (сухо).
+   */
+  function levelFromVolume(world, volume, maxLevel, bottoms) {
+    const list = bottoms || basinBottomsOf(world);
+    if (!list.length) return 0;
+    const floor = list[0];
+    const cap = (typeof maxLevel === 'number' && isFinite(maxLevel)) ? maxLevel : list[list.length - 1];
+    let v = volume;
+    if (!isFinite(v) || v <= 0) return floor;
+    const full = volumeFromLevel(world, cap, list);
+    if (v >= full) return cap;
+    // Монотонная volumeFromLevel → двоичный поиск уровня.
+    let lo = floor, hi = cap;
+    for (let iter = 0; iter < 60; iter++) {
+      const mid = (lo + hi) / 2;
+      if (volumeFromLevel(world, mid, list) < v) lo = mid; else hi = mid;
+    }
+    return (lo + hi) / 2;
+  }
+
+  /** Максимальный объём чаши (уровень = точка перелива). */
+  function capacityOf(world, bottoms) {
+    const cap = spillLimitOf(world);
+    return volumeFromLevel(world, isFinite(cap) ? cap : (bottoms && bottoms.length ? bottoms[bottoms.length - 1] : 0), bottoms);
+  }
+
+  /** Клетка чаши сейчас под водой? (дно строго ниже уровня) */
+  function isWaterAtLevel(world, x, y, level) {
+    if (!world || !world.lakeBasin || !world.elevation) return false;
+    const X = Math.floor(x), Y = Math.floor(y);
+    if (X < 0 || Y < 0 || X >= world.width || Y >= world.height) return false;
+    const i = Y * world.width + X;
+    if (!world.lakeBasin[i]) return false;
+    return world.elevation[i] < level;
+  }
+
+  /** Текущая глубина воды в клетке (raw); 0 — если клетка сухая. */
+  function depthAtLevel(world, x, y, level) {
+    if (!isWaterAtLevel(world, x, y, level)) return 0;
+    const i = Math.floor(y) * world.width + Math.floor(x);
+    return Math.max(0, level - world.elevation[i]);
+  }
+
+  /** Мокрые клетки чаши при уровне `level`: `{x, y, index}`. */
+  function waterCellsAtLevel(world, level) {
+    const cells = [];
+    if (!world || !world.lakeBasin || !world.elevation) return cells;
+    const W = world.width, H = world.height;
+    const basin = world.lakeBasin, elev = world.elevation;
+    const n = Math.min(basin.length, W * H);
+    for (let i = 0; i < n; i++) {
+      if (basin[i] && elev[i] < level) cells.push({ x: i % W, y: (i / W) | 0, index: i });
+    }
+    return cells;
+  }
+
+  /** Перевод raw-уровня в метры над уровнем моря (как world.getElevationMeters). */
+  function levelToMeters(world, rawLevel) {
+    const GeoWorld = GeoSim.World || {};
+    const SEA = (typeof GeoWorld.SEA_LEVEL === 'number') ? GeoWorld.SEA_LEVEL : SEA_LEVEL;
+    const BASE = (typeof GeoWorld.BASE_HEIGHT_M === 'number') ? GeoWorld.BASE_HEIGHT_M : 1;
+    const MOUNTAIN = (typeof GeoWorld.MOUNTAIN_HEIGHT_M === 'number') ? GeoWorld.MOUNTAIN_HEIGHT_M : 1200;
+    const peak = (world && typeof world.peakElevation === 'number') ? world.peakElevation : 1;
+    if (!isFinite(rawLevel) || rawLevel <= SEA) return 0;
+    if (peak <= SEA) return 0;
+    const t = (rawLevel - SEA) / (peak - SEA);
+    return Math.round(BASE + t * (MOUNTAIN - BASE));
+  }
+
   GeoSim.Lake = {
     SEA_LEVEL: SEA_LEVEL,
     LAKE_RIM_RADIUS: LAKE_RIM_RADIUS,
     LAKE_FREEBOARD: LAKE_FREEBOARD,
     LAKE_CENTER_DEPTH: LAKE_CENTER_DEPTH,
-    build: build
+    build: build,
+    // Живое озеро (чистые функции над статичной чашей):
+    basinCellsOf: basinCellsOf,
+    basinBottomsOf: basinBottomsOf,
+    minBottomOf: minBottomOf,
+    spillLimitOf: spillLimitOf,
+    volumeFromLevel: volumeFromLevel,
+    levelFromVolume: levelFromVolume,
+    capacityOf: capacityOf,
+    isWaterAtLevel: isWaterAtLevel,
+    depthAtLevel: depthAtLevel,
+    waterCellsAtLevel: waterCellsAtLevel,
+    levelToMeters: levelToMeters
   };
 
   // Сохраняем обратную совместимость публичного API GeoSim.World.
