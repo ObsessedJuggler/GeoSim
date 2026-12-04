@@ -379,6 +379,62 @@ window.GeoSim = window.GeoSim || {};
     return (world && typeof world.lakeLevel === 'number') ? world.lakeLevel : 0;
   }
 
+  function drawRiver(ctx, world) {
+    const river = world && world.river;
+    if (!river || !Array.isArray(river.path) || river.path.length === 0) return;
+    const sim = GeoSim.Simulation;
+    const strength = (sim && typeof sim.getRiverVisualStrength === 'function')
+      ? sim.getRiverVisualStrength()
+      : 0;
+    const s = clamp(strength, 0, 1);
+    const pts = [];
+    if (river.source) pts.push(river.source);
+    for (let i = 0; i < river.path.length; i++) pts.push(river.path[i]);
+    if (pts.length < 2) return;
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // Русло видно всегда: тёмная ложбина.
+    ctx.strokeStyle = `rgba(55, 78, 88, ${0.22 + 0.10 * (1 - s)})`;
+    ctx.lineWidth = 1.8 + 1.2 * s;
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x * CELL + CELL / 2, pts[0].y * CELL + CELL / 2);
+    for (let i = 1; i < pts.length; i++) {
+      ctx.lineTo(pts[i].x * CELL + CELL / 2, pts[i].y * CELL + CELL / 2);
+    }
+    ctx.stroke();
+
+    // Вода: цвет и ширина зависят от стока.
+    const waterA = 0.20 + 0.65 * s;
+    const rCol = Math.round(lerp(90, 52, s));
+    const gCol = Math.round(lerp(140, 156, s));
+    const bCol = Math.round(lerp(150, 210, s));
+    ctx.strokeStyle = `rgba(${rCol}, ${gCol}, ${bCol}, ${waterA})`;
+    ctx.lineWidth = 0.8 + 2.8 * s;
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x * CELL + CELL / 2, pts[0].y * CELL + CELL / 2);
+    for (let i = 1; i < pts.length; i++) {
+      ctx.lineTo(pts[i].x * CELL + CELL / 2, pts[i].y * CELL + CELL / 2);
+    }
+    ctx.stroke();
+
+    // Светлая сердцевина при активном стоке.
+    if (s > 0.05) {
+      ctx.strokeStyle = `rgba(185, 235, 255, ${0.10 + 0.35 * s})`;
+      ctx.lineWidth = 0.6 + 1.2 * s;
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x * CELL + CELL / 2, pts[0].y * CELL + CELL / 2);
+      for (let i = 1; i < pts.length; i++) {
+        ctx.lineTo(pts[i].x * CELL + CELL / 2, pts[i].y * CELL + CELL / 2);
+      }
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
   function drawSprings(ctx, world) {
     const springs = world && world.springs;
     if (!springs || !springs.length) return;
@@ -837,6 +893,15 @@ window.GeoSim = window.GeoSim || {};
     // Живое озеро: отдельный слой поверх рельефа, под облаками/дождём.
     renderLakeLayer();
     if (lakeCanvas) ctx.drawImage(lakeCanvas, 0, 0, canvas.width, canvas.height);
+
+    // Река: русло видно всегда, поток меняет цвет и ширину.
+    if (currentWorld && currentWorld.river && currentWorld.river.path && currentWorld.river.path.length) {
+      const pxW = currentWorld.width * CELL, pxH = currentWorld.height * CELL;
+      ctx.save();
+      ctx.scale(canvas.width / pxW, canvas.height / pxH);
+      drawRiver(ctx, currentWorld);
+      ctx.restore();
+    }
 
     // Наземные ключи и ручейки (статичные пути, активность зависит от аквифера).
     if (currentWorld && currentWorld.springs && currentWorld.springs.length) {

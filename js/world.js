@@ -203,6 +203,7 @@ window.GeoSim = window.GeoSim || {};
       lakePlacement: lake.placement,
       aquifers: [],
       springs: [],
+      river: { source: null, path: [], reachesOcean: false, stuckAt: null },
 
       getElevation: function (x, y) {
         if (x < 0 || y < 0 || x >= width || y >= height) return 0;
@@ -248,11 +249,12 @@ window.GeoSim = window.GeoSim || {};
       }
     };
 
-    // --- 8. Подземные воды: аквиферы и источники (статичная генерация) ---
+    // --- 8. Подземные воды: аквиферы, источники и русло реки (статичная генерация) ---
     if (GeoSim.Hydrology && typeof GeoSim.Hydrology.build === 'function') {
       const hydro = GeoSim.Hydrology.build(world);
       world.aquifers = hydro.aquifers || [];
       world.springs = hydro.springs || [];
+      world.river = hydro.river || world.river;
     }
 
     return world;

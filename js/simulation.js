@@ -64,6 +64,16 @@ window.GeoSim = window.GeoSim || {};
   const GROUND_RECHARGE_SCALE = 0.55; // доля влаги дождя над сушей → грунтовые воды
   const SPRING_MIN_FILL       = 0.01; // ниже — источник почти пересох
 
+  // ---------- Река (сток из озера через точку перелива) ----------
+  // Статичное русло: world.river.path (от lakeSpillPoint до океана).
+  // Динамика: слабый ПОСТОЯННЫЙ сток без дождя (RIVER_BASE_FLOW) — гарантированный
+  // приток озёрного ключа держит реку; перелив выше spill-ёмкости (дождь, ливни)
+  // УСИЛИВАЕТ поток. Без перелива поток затухает к базовому минимуму, не к нулю.
+  const RIVER_BASE_FLOW       = 0.0001; // слабый постоянный сток без дождя, объём/сим-с
+  const RIVER_FLOW_DECAY      = 0.18;  // затухание избытка потока, 1/сим-с (effDt)
+  const RIVER_FLOW_SMOOTH     = 4.0;   // сглаживание роста потока, 1/сим-с
+  const RIVER_FLOW_REF        = 0.004; // объём/сим-с для «полной» реки (визуал)
+
   // ---------- Состояние ----------
 
   let world            = null;
@@ -89,6 +99,13 @@ window.GeoSim = window.GeoSim || {};
   let aquiferVolumes   = Object.create(null); // id -> текущий объём
   let springs          = [];    // ссылка на world.springs
   let springFlowRates  = Object.create(null); // id -> текущий расход (объём/сим-с)
+
+  // Река — динамический сток (статика пути в world.river):
+  let riverPath        = [];    // [{x,y,index}] из world.river
+  let riverCellSet     = new Set();
+  let riverReachesOcean = false;
+  let riverFlowRate    = 0;     // сглаженный поток, объём/сим-с
+  let riverOverflowVol = 0;     // объём перелива за текущий шаг (для отладки/снимка)
 
   // ---------- Утилиты ----------
 
@@ -227,11 +244,19 @@ window.GeoSim = window.GeoSim || {};
     for (let k = 0; k < lakeWaterCells.length; k++) lakeWaterSet.add(lakeWaterCells[k].index);
   }
 
-  /** Изменить объём воды (дождь +, испарение −), с зажимом. */
+  /** Изменить объём воды (дождь +, испарение −), с зажимом. Возвращает перелив (>0) выше ёмкости. */
   function addLakeVolume(delta) {
-    if (!isFinite(delta) || delta === 0) return;
+    if (!isFinite(delta) || delta === 0) return 0;
     lakeVolume += delta;
+    if (lakeVolume < 0) lakeVolume = 0;
+    let overflow = 0;
+    const cap = isFinite(lakeCapacity) ? lakeCapacity : Infinity;
+    if (lakeVolume > cap) {
+      overflow = lakeVolume - cap;
+      lakeVolume = cap;
+    }
     recomputeLake();
+    return overflow;
   }
 
   /** Строит статичную чашу и задаёт стартовую текущую воду. */
@@ -277,22 +302,42 @@ window.GeoSim = window.GeoSim || {};
     return false;
   }
 
-  /** Шаг живого озера и грунтовых вод: дождь, ключи, испарение. */
+  /** Шаг живого озера, грунтовых вод и стока реки. */
   function updateLake(lakeDt, lakeRain) {
     if (lakeDt <= 0) return;
 
     // Источники расходуют аквиферы; озёрный ключ/ручьи дают приток в озеро.
     const springIn = springDischargeAndLakeInflow(lakeDt);
 
-    if (lakeBasinCells.length === 0) return;
+    let overflow = 0;
+    if (lakeBasinCells.length > 0) {
+      // Баланс озера: приток дождя + приток ключей - испарение с поверхности.
+      let delta = 0;
+      if (isFinite(lakeRain) && lakeRain > 0) delta += lakeRain * LAKE_RAIN_SCALE;
+      if (isFinite(springIn) && springIn > 0) delta += springIn;
+      const wet = lakeWaterCells.length;
+      if (wet > 0) delta -= LAKE_EVAP_RATE * wet * lakeDt;
+      if (delta !== 0) overflow = addLakeVolume(delta);
+    }
 
-    // Баланс озера: приток дождя + приток ключей - испарение с поверхности.
-    let delta = 0;
-    if (isFinite(lakeRain) && lakeRain > 0) delta += lakeRain * LAKE_RAIN_SCALE;
-    if (isFinite(springIn) && springIn > 0) delta += springIn;
-    const wet = lakeWaterCells.length;
-    if (wet > 0) delta -= LAKE_EVAP_RATE * wet * lakeDt;
-    if (delta !== 0) addLakeVolume(delta);
+    updateRiverFlow(lakeDt, overflow);
+  }
+
+  function updateRiverFlow(dt, overflowVolume) {
+    riverOverflowVol = (isFinite(overflowVolume) && overflowVolume > 0) ? overflowVolume : 0;
+    const overflowRate = (dt > 0) ? (riverOverflowVol / dt) : 0;
+    // База + избыток: слабый постоянный сток без дождя, дождь/перелив добавляет сверху.
+    const targetRate = RIVER_BASE_FLOW + overflowRate;
+    if (targetRate > riverFlowRate) {
+      const k = 1 - Math.exp(-RIVER_FLOW_SMOOTH * dt);
+      riverFlowRate += (targetRate - riverFlowRate) * k;
+    } else {
+      // Избыток затухает к базовому минимуму, но не ниже него.
+      const k = Math.exp(-RIVER_FLOW_DECAY * dt);
+      riverFlowRate = RIVER_BASE_FLOW + (riverFlowRate - RIVER_BASE_FLOW) * k;
+    }
+    if (!isFinite(riverFlowRate) || riverFlowRate < 0) riverFlowRate = RIVER_BASE_FLOW;
+    if (riverFlowRate < RIVER_BASE_FLOW && targetRate >= RIVER_BASE_FLOW) riverFlowRate = RIVER_BASE_FLOW;
   }
 
   // ---------- Облака ----------
@@ -449,12 +494,21 @@ window.GeoSim = window.GeoSim || {};
   function springFlow(spring, dt) {
     if (!spring || dt <= 0) return 0;
     const fill = aquiferFill(spring.aquiferId);
-    if (fill <= 0) return 0;
-    const want = (spring.baseFlow || 0) * fill * dt;
+    // Озёрный ключ: даёт постоянный слабый сток. Минимум покрывает испарение
+    // полного озера плюс небольшой перелив, даже в долгую засуху.
+    let effectiveFill = fill;
+    let want = (spring.baseFlow || 0) * effectiveFill * dt;
+    if (spring.kind === 'lake') {
+      const wet = Math.max(lakeWaterCells.length, lakeBasinCells.length, 1);
+      const minFlow = LAKE_EVAP_RATE * wet + 0.00008; // объём/сим-с
+      const minWant = minFlow * dt;
+      const baseWant = (spring.baseFlow || 0) * Math.max(fill, 0.85) * dt;
+      want = Math.max(want, baseWant, minWant);
+    }
     if (want <= 0) return 0;
-    // Не можем взять больше, чем есть в аквифере.
-    const taken = -addAquiferVolume(spring.aquiferId, -want); // add negative returns delta
-    return taken > 0 ? taken : 0;
+    const takenVol = -addAquiferVolume(spring.aquiferId, -want);
+    if (spring.kind === 'lake') return want; // глубокий подток обеспечивает минимум
+    return takenVol > 0 ? takenVol : 0;
   }
 
   function isLandCell(x, y) {
@@ -532,6 +586,16 @@ window.GeoSim = window.GeoSim || {};
 
   // ---------- Публичный API ----------
 
+  function initRiver(w) {
+    const r = (w && w.river) ? w.river : null;
+    riverPath = (r && Array.isArray(r.path)) ? r.path : [];
+    riverCellSet = new Set();
+    for (let i = 0; i < riverPath.length; i++) riverCellSet.add(riverPath[i].index);
+    riverReachesOcean = !!(r && r.reachesOcean);
+    riverFlowRate = RIVER_BASE_FLOW;   // слабый постоянный сток сразу
+    riverOverflowVol = 0;
+  }
+
   function init(w) {
     world = w;
     clouds = [];
@@ -540,6 +604,7 @@ window.GeoSim = window.GeoSim || {};
     oceanCellsCache = null;
     initLake(w);
     initAquifers(w);
+    initRiver(w);
   }
 
   function reset() {
@@ -551,6 +616,9 @@ window.GeoSim = window.GeoSim || {};
     recomputeLake();
     // Аквиферы — снова полные.
     initAquifers(world);
+    // Река — русло статично, поток возвращается к слабому постоянному стоку.
+    riverFlowRate = RIVER_BASE_FLOW;
+    riverOverflowVol = 0;
   }
 
   /**
@@ -713,6 +781,36 @@ window.GeoSim = window.GeoSim || {};
     return (typeof v === 'number' && isFinite(v)) ? v : 0;
   }
 
+  function getRiverFlowRate() { return riverFlowRate; }
+
+  function getRiverVisualStrength() {
+    if (!isFinite(riverFlowRate) || riverFlowRate <= 0) return 0;
+    const linear = clamp(riverFlowRate / RIVER_FLOW_REF, 0, 1);
+    return Math.sqrt(linear); // кривая: слабый постоянный сток заметен глазом
+  }
+
+  function isRiverCell(gx, gy) {
+    if (!world || riverCellSet.size === 0) return false;
+    const x = clamp(Math.floor(gx), 0, world.width - 1);
+    const y = clamp(Math.floor(gy), 0, world.height - 1);
+    return riverCellSet.has(y * world.width + x);
+  }
+
+  function getRiverState() {
+    const src = (world && world.river && world.river.source) ? world.river.source : null;
+    return {
+      source: src ? { x: src.x, y: src.y, elevation: src.elevation } : null,
+      pathLength: riverPath.length,
+      reachesOcean: riverReachesOcean,
+      flowRate: riverFlowRate,
+      overflowVolume: riverOverflowVol,
+      visualStrength: getRiverVisualStrength(),
+      active: riverFlowRate > 0.00001
+    };
+  }
+
+  function getRiverPath() { return riverPath; }
+
   GeoSim.Simulation = {
     init:            init,
     reset:           reset,
@@ -734,9 +832,18 @@ window.GeoSim = window.GeoSim || {};
     getAquifersState:  getAquifersState,
     getSprings:        getSprings,
     getSpringFlowRate: getSpringFlowRate,
+    // Река:
+    getRiverState:          getRiverState,
+    getRiverFlowRate:       getRiverFlowRate,
+    getRiverVisualStrength: getRiverVisualStrength,
+    getRiverPath:           getRiverPath,
+    isRiverCell:            isRiverCell,
     // Константы модели (для доков/проверок):
     LAKE_EVAP_RATE:         LAKE_EVAP_RATE,
     LAKE_RAIN_SCALE:        LAKE_RAIN_SCALE,
-    GROUND_RECHARGE_SCALE:  GROUND_RECHARGE_SCALE
+    GROUND_RECHARGE_SCALE:  GROUND_RECHARGE_SCALE,
+    RIVER_FLOW_REF:         RIVER_FLOW_REF,
+    RIVER_FLOW_DECAY:       RIVER_FLOW_DECAY,
+    RIVER_BASE_FLOW:        RIVER_BASE_FLOW
   };
 })(window.GeoSim);

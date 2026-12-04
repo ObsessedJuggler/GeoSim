@@ -11,6 +11,9 @@
 | Рельеф, биомы, берег, `world.peak` | `js/world.js` | §3.2 |
 | Чаша горного озера, `lakeBasin`, `lakeLevel`, `lakeSpillPoint` | `js/lake.js` | §3.3 |
 | Подземные воды, аквиферы, ключи, ручейки | `js/hydrology.js` | §3.3a |
+| Река: чистое русло при генерации + вырезание желоба, `world.river`, `buildRiver`/`routeRiverChannel`/`carveRiverChannel`/`traceRiver` | `js/hydrology.js` | §3.3a |
+| Река: сток/поток, `getRiverState`/`getRiverFlowRate`/`getRiverVisualStrength`/`getRiverPath`/`isRiverCell`, `RIVER_BASE_FLOW`, перелив `addLakeVolume`, `updateRiverFlow` | `js/simulation.js` | §3.4 |
+| Река: отрисовка `Renderer.drawRiver`, слой после озера до ключей | `js/renderer.js` | §3.6 |
 | Температура, бриз, облака, дождь, испарение, грунтовые воды | `js/simulation.js` | §3.4 |
 | Часы, календарь, фазы Луны, суточный tint | `js/time.js` | §3.5 |
 | Текстуры, hillshading, блит, диск Луны | `js/renderer.js` | §3.6 |

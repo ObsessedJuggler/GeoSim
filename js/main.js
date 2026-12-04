@@ -104,11 +104,27 @@ window.GeoSim = window.GeoSim || {};
       }
     }
 
+    let riverText = '—';
+    if (sim && typeof sim.isRiverCell === 'function' && sim.isRiverCell(gx, gy)) {
+      const rs = (typeof sim.getRiverState === 'function') ? sim.getRiverState() : null;
+      const strength = rs ? rs.visualStrength : 0;
+      if (strength > 0.6) riverText = 'сильный сток';
+      else if (strength > 0.2) riverText = 'сток';
+      else if (strength > 0.00001) riverText = 'слабый сток';
+      else riverText = 'сухое русло';
+      if (rs && rs.reachesOcean === false) riverText += ' (не до океана)';
+    } else if (world.river && world.river.source && world.river.source.x === gx && world.river.source.y === gy) {
+      const rs = (sim && typeof sim.getRiverState === 'function') ? sim.getRiverState() : null;
+      const strength = rs ? rs.visualStrength : 0;
+      riverText = strength > 0.00001 ? 'исток, сток' : 'исток, сухо';
+    }
+
     document.getElementById('inspXY').textContent    = '(' + fmtCoord(dispX) + ', ' + fmtCoord(dispY) + ')';
     document.getElementById('inspElev').textContent  = elevM + ' м';
     document.getElementById('inspDepth').textContent = wet ? depthM + ' м' : '—';
     document.getElementById('inspBiome').textContent = world.getBiomeLabel(gx, gy);
     document.getElementById('inspSpring').textContent = springText;
+    document.getElementById('inspRiver').textContent  = riverText;
     document.getElementById('inspTemp').textContent  = temp == null ? '—' : fmtTemp(temp);
     document.getElementById('inspector').classList.remove('hidden');
   }
